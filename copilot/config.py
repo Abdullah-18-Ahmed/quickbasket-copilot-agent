@@ -43,16 +43,15 @@ def get_model() -> BaseChatModel:
     model_name = os.getenv("MODEL")
     if not model_name or not model_name.strip():
         raise RuntimeError(
-            "MODEL is not set. Copy .env.example to .env and set MODEL "
-            "(for example openai:gpt-5.4-nano)."
+            "MODEL is not set. Copy .env.example to .env and set MODEL to the "
+            "provider and model name from your provider settings."
         )
     model_name = model_name.strip()
     if ":" not in model_name:
         model_name = f"openai:{model_name}"
     elif not model_name.startswith("openai:"):
         raise RuntimeError(
-            f"MODEL must use the openai provider, got {model_name!r} "
-            "(for example openai:gpt-5.4-nano)."
+            f"MODEL must use the openai provider, got {model_name!r}."
         )
 
     api_key = os.getenv("OPENAI_API_KEY")

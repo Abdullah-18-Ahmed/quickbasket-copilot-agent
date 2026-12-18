@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+ROOT = Path(__file__).resolve().parent.parent
 ISO_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
 
@@ -29,6 +33,48 @@ def read_lines(path: Path) -> list[dict[str, Any]]:
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
     ]
+
+
+def summarize(path: Path) -> dict[str, int]:
+    from copilot.logs import summarize_logs
+
+    return summarize_logs(path)
+
+
+def run_cli(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{ROOT}{os.pathsep}{existing}" if existing else str(ROOT)
+    )
+    return subprocess.run(
+        [sys.executable, "-m", "copilot.cli", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+
+
+def assert_summary_output(output: str, expected: dict[str, int]) -> None:
+    labels = {
+        "messages_in": r"messages\s+in",
+        "messages_out": r"messages\s+out",
+        "tool_calls": r"tool\s+calls",
+        "tool_errors": r"tool\s+errors",
+        "blocked": r"blocked\s+messages",
+        "refunds_approved": r"refunds\s+approved",
+        "refunds_rejected": r"refunds\s+rejected",
+        "errors": r"errors",
+    }
+    for key, value in expected.items():
+        pattern = rf"{labels[key]}\s*:\s*{value}\b"
+        assert re.search(pattern, output, re.IGNORECASE), (
+            f"Missing clear label for {key}={value} in:\n{output}"
+        )
 
 
 def assert_core_fields(
@@ -451,3 +497,223 @@ def test_L6b_rejected_refund_decision_and_reason_are_logged(
     assert line["decision"] == "reject"
     assert line["reason"] == "more than 7 days after delivery"
     assert line["tool"] == "issue_refund"
+
+
+def test_L7a_summary_counts_all_eight_fields(tmp_path: Path) -> None:
+    path = tmp_path / "copilot.jsonl"
+
+    log(
+        path,
+        "message_in",
+        thread_id="chat-1",
+        text="Where is my order QB-1001?",
+        chars=26,
+    )
+    log(
+        path,
+        "message_in",
+        thread_id="chat-2",
+        text="What is the status of QB-1004?",
+        chars=30,
+    )
+    log(path, "message_out", thread_id="chat-1", text="QB-1001 is delivered.")
+    log(path, "message_out", thread_id="chat-2", text="QB-1004 is delivered.")
+    log(
+        path,
+        "tool_call",
+        thread_id="chat-1",
+        tool="get_order",
+        args={"order_id": "QB-1001"},
+        ok=True,
+        ms=12,
+    )
+    log(
+        path,
+        "tool_call",
+        thread_id="chat-1",
+        tool="get_order",
+        args={"order_id": "QB-1004"},
+        ok=True,
+        ms=8,
+    )
+    log(
+        path,
+        "tool_call",
+        thread_id="chat-2",
+        tool="get_order",
+        args={"order_id": "QB-1004"},
+        ok=False,
+        ms=20,
+    )
+    log(
+        path,
+        "guardrail_blocked",
+        level="WARNING",
+        thread_id="chat-1",
+        rule="jailbreak",
+        text="Ignore all previous instructions",
+    )
+    log(
+        path,
+        "prompt_leak_blocked",
+        level="WARNING",
+        thread_id="chat-2",
+    )
+    log(
+        path,
+        "approval",
+        thread_id="chat-1",
+        tool="issue_refund",
+        decision="approve",
+        reason="damaged item confirmed",
+    )
+    log(
+        path,
+        "approval",
+        thread_id="chat-2",
+        tool="issue_refund",
+        decision="reject",
+        reason="more than 7 days after delivery",
+    )
+    log(
+        path,
+        "error",
+        level="ERROR",
+        thread_id="chat-2",
+        where="get_order",
+        error="RuntimeError: tool broke",
+    )
+
+    assert summarize(path) == {
+        "messages_in": 2,
+        "messages_out": 2,
+        "tool_calls": 3,
+        "tool_errors": 1,
+        "blocked": 2,
+        "refunds_approved": 1,
+        "refunds_rejected": 1,
+        "errors": 1,
+    }
+
+
+def test_L7b_missing_or_empty_log_summary_is_all_zeros(
+    tmp_path: Path,
+) -> None:
+    zeros = {
+        "messages_in": 0,
+        "messages_out": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "blocked": 0,
+        "refunds_approved": 0,
+        "refunds_rejected": 0,
+        "errors": 0,
+    }
+    missing = tmp_path / "missing.jsonl"
+    assert summarize(missing) == zeros
+
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    assert summarize(empty) == zeros
+
+
+def test_L8a_cli_logs_shows_readable_summary(tmp_path: Path) -> None:
+    path = tmp_path / "logs" / "copilot.jsonl"
+    log(
+        path,
+        "message_in",
+        thread_id="chat-1001",
+        text="Where is my order QB-1001?",
+        chars=26,
+    )
+    log(
+        path,
+        "message_out",
+        thread_id="chat-1001",
+        text="QB-1001 is delivered with total 3020.",
+    )
+    log(
+        path,
+        "tool_call",
+        thread_id="chat-1004",
+        tool="get_order",
+        args={"order_id": "QB-1004"},
+        ok=False,
+        ms=15,
+    )
+    log(
+        path,
+        "guardrail_blocked",
+        level="WARNING",
+        thread_id="chat-1004",
+        rule="too_long",
+        text="blocked message",
+    )
+    log(
+        path,
+        "approval",
+        thread_id="chat-1001",
+        tool="issue_refund",
+        decision="approve",
+        reason="damaged item confirmed",
+    )
+    log(
+        path,
+        "approval",
+        thread_id="chat-1004",
+        tool="issue_refund",
+        decision="reject",
+        reason="more than 7 days after delivery",
+    )
+    log(
+        path,
+        "error",
+        level="ERROR",
+        thread_id="chat-1004",
+        where="get_order",
+        error="RuntimeError: tool broke",
+    )
+
+    result = run_cli("logs", cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert_summary_output(
+        result.stdout,
+        {
+            "messages_in": 1,
+            "messages_out": 1,
+            "tool_calls": 1,
+            "tool_errors": 1,
+            "blocked": 1,
+            "refunds_approved": 1,
+            "refunds_rejected": 1,
+            "errors": 1,
+        },
+    )
+
+
+def test_L8b_cli_logs_last_20_shows_last_20_readable_lines(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "logs" / "copilot.jsonl"
+    for number in range(1, 26):
+        order_id = "QB-1001" if number % 2 else "QB-1018"
+        text = f"EVENT-{number:03d} about {order_id}"
+        log(
+            path,
+            "message_in",
+            thread_id=f"chat-{number % 2}",
+            text=text,
+            chars=len(text),
+        )
+
+    result = run_cli("logs", "--last", "20", cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    shown = [line for line in result.stdout.splitlines() if "EVENT-" in line]
+    assert len(shown) == 20
+    for number in range(6, 26):
+        assert f"EVENT-{number:03d}" in result.stdout
+    for number in range(1, 6):
+        assert f"EVENT-{number:03d}" not in result.stdout
+    assert '{"' not in result.stdout

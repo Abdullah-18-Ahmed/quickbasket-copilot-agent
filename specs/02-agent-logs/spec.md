@@ -1,7 +1,7 @@
 # Spec: Support chat agent and logs
 
 - Feature: 02 Agent logs
-- Status: Draft
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
