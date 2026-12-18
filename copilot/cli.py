@@ -110,16 +110,25 @@ def _ask_approval(
     interrupt_value: dict[str, Any],
     input_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
+    store: Store | None = None,
 ) -> dict[str, Any]:
     decisions: list[dict[str, Any]] = []
     for action in interrupt_value.get("action_requests", []):
         name = action.get("name", "")
         args = action.get("args", {})
         if name == "issue_refund":
+            amount: Any = None
+            if store is not None:
+                check = store.check_refund(
+                    str(args.get("order_id", "")),
+                    str(args.get("sku", "")),
+                    str(args.get("reason", "")),
+                )
+                amount = check.get("amount")
             print_fn(
                 "Refund approval needed: "
                 f"order {args.get('order_id')}, item {args.get('sku')}, "
-                f"reason {args.get('reason')}."
+                f"reason {args.get('reason')}, amount Rs {amount}."
             )
         else:
             print_fn(
@@ -132,7 +141,14 @@ def _ask_approval(
             choice = answer.strip().lower()
             if choice not in {"approve", "reject"}:
                 print_fn("Please type approve or reject.")
-        reason = input_fn("Reason: ").strip()
+        reason = ""
+        if choice == "reject":
+            while not reason:
+                reason = input_fn("Reason: ").strip()
+                if not reason:
+                    print_fn("A reason is needed to reject a refund.")
+        else:
+            reason = input_fn("Reason (optional): ").strip()
         decisions.append({"type": choice, "message": reason})
     return {"decisions": decisions}
 
@@ -143,6 +159,7 @@ def _stream_turn(
     text: str,
     input_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
+    store: Store | None = None,
 ) -> str | None:
     config = {"configurable": {"thread_id": thread_id}}
     payload: Any = {"messages": [{"role": "user", "content": text}]}
@@ -188,6 +205,7 @@ def _stream_turn(
             pending_interrupt,
             input_fn,
             print_fn,
+            store,
         )
         payload = Command(resume=decision_payload)
 
@@ -235,7 +253,7 @@ def run_chat(
             print_fn("Started a new chat.")
             continue
         try:
-            _stream_turn(agent, thread_id, text, input_fn, print_fn)
+            _stream_turn(agent, thread_id, text, input_fn, print_fn, store)
         except (EOFError, KeyboardInterrupt):
             print_fn("")
             break

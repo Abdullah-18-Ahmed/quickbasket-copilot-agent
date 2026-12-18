@@ -673,7 +673,6 @@ def test_G9e_refund_limit_is_per_chat(tmp_path: Path) -> None:
             tool("issue_refund", order_id="QB-1015", sku="G-201", reason="damaged"),
             "Refund B is paid.",
             tool("issue_refund", order_id="QB-1009", sku="G-204", reason="damaged"),
-            "Limit reached.",
             tool("issue_refund", order_id="QB-1009", sku="G-206", reason="damaged"),
             "Refund D is paid.",
         ]
