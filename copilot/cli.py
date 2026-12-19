@@ -12,6 +12,7 @@ from copilot.agent import build_agent
 from copilot.config import get_model, store_today
 from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
+from copilot.triage import triage_message
 
 
 def _default_log_path() -> Path:
@@ -274,6 +275,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="copilot")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("chat", help="Chat with the support copilot")
+    triage_parser = subparsers.add_parser(
+        "triage",
+        help="Triage one customer message",
+    )
+    triage_parser.add_argument("message", help="The customer message to triage")
     logs_parser = subparsers.add_parser("logs", help="Show the log summary")
     logs_parser.add_argument(
         "--last",
@@ -289,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "chat":
         return run_chat()
+    if args.command == "triage":
+        result = triage_message(args.message, get_model())
+        print(json.dumps(result.model_dump(), ensure_ascii=False))
+        return 0
     path = _default_log_path()
     if args.command == "logs":
         if args.last is None:
