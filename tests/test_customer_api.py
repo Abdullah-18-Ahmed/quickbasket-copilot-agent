@@ -370,7 +370,10 @@ def test_A12a_customer_logs_mask_pii_and_omit_session_tokens(
     client = customer_client(model, search=search)
     token = _login(client)
 
-    assert _chat(client, token, question).status_code == 200
+    rejected = _chat(client, token, question, chat_id=token)
+    assert rejected.status_code == 422
+    assert token not in rejected.text
+    assert _chat(client, token, f"{question} {token}").status_code == 200
 
     log_text = (tmp_path / "customer.jsonl").read_text(encoding="utf-8")
     records = [json.loads(line) for line in log_text.splitlines()]

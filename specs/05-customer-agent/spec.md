@@ -1,7 +1,7 @@
 # Spec: Customer agent
 
 - Feature: 05 Customer agent
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY.
 

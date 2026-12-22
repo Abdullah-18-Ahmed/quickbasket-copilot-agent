@@ -136,7 +136,7 @@ class Session:
 
 @pytest.fixture
 def sessions(tmp_path: Path) -> Iterator[Callable[[], Session]]:
-    from copilot.api import create_app
+    from copilot.api import create_staff_app
     from fastapi.testclient import TestClient
 
     with ExitStack() as stack:
@@ -144,7 +144,7 @@ def sessions(tmp_path: Path) -> Iterator[Callable[[], Session]]:
             model = FakeChatModel()
             data = Store(data_dir="data", today="2026-12-21")
             path = tmp_path / str(id(data)) / "copilot.jsonl"
-            app = create_app(model=model, store=data, checkpointer=InMemorySaver(), log_path=path)
+            app = create_staff_app(model=model, store=data, checkpointer=InMemorySaver(), log_path=path)
             return Session(stack.enter_context(TestClient(app)), model, data, path)
 
         yield start
