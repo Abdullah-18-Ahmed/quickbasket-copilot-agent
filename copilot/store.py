@@ -4,6 +4,7 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from copilot.config import store_today
@@ -42,7 +43,9 @@ class Store:
         }
         self._today: str = today if today is not None else store_today()
         self._refunds: list[dict[str, Any]] = []
+        self._refund_lock = Lock()
         self._tickets: list[dict[str, Any]] = []
+        self._ticket_lock = Lock()
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         normalized = normalize_order_id(order_id)
@@ -213,6 +216,16 @@ class Store:
                 "amount": 0,
                 "message": "This item is past the refund time limit.",
             }
+        if any(
+            refund["order_id"] == order["order_id"]
+            and refund["sku"].lower() == item["sku"].lower()
+            for refund in self._refunds
+        ):
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": "This item line has already been refunded.",
+            }
         return {
             "eligible": True,
             "amount": item["qty"] * item["price"],
@@ -222,6 +235,10 @@ class Store:
     def issue_refund(
         self, order_id: str, sku: str, reason: str
     ) -> dict[str, Any]:
+        with self._refund_lock:
+            return self._issue_refund(order_id, sku, reason)
+
+    def _issue_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
         check = self.check_refund(order_id, sku, reason)
         if not check["eligible"]:
             return {"ok": False, "error": check["message"]}
@@ -238,15 +255,6 @@ class Store:
         )
         if item is None:
             return {"ok": False, "error": "Item is not in this order."}
-        for refund in self._refunds:
-            if (
-                refund["order_id"] == order["order_id"]
-                and refund["sku"].lower() == item["sku"].lower()
-            ):
-                return {
-                    "ok": False,
-                    "error": "This item line has already been refunded.",
-                }
         refund_id = f"RF-{len(self._refunds) + 1:04d}"
         self._refunds.append(
             {
@@ -295,17 +303,19 @@ class Store:
                 or normalized_order_id not in self._orders
             ):
                 return {"ok": False, "error": "Order not found."}
-        ticket_id = f"T-{len(self._tickets) + 1:04d}"
-        self._tickets.append(
-            {
-                "ticket_id": ticket_id,
-                "summary": summary,
-                "category": category,
-                "priority": priority,
-                "order_id": normalized_order_id,
-            }
-        )
+        with self._ticket_lock:
+            ticket_id = f"T-{len(self._tickets) + 1:04d}"
+            self._tickets.append(
+                {
+                    "ticket_id": ticket_id,
+                    "summary": summary,
+                    "category": category,
+                    "priority": priority,
+                    "order_id": normalized_order_id,
+                }
+            )
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
-        return [dict(ticket) for ticket in self._tickets]
+        with self._ticket_lock:
+            return [dict(ticket) for ticket in self._tickets]
