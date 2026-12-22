@@ -11,10 +11,11 @@ from typing import Any, Callable
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_embeddings, get_model, get_vector_client, store_today
+from copilot.config import get_embeddings, get_model, get_vector_client, store_today, ticket_db_path
 from copilot.knowledge import build_index
 from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
+from copilot.tickets import TicketDesk, approve_refund_ticket, reject_refund_ticket
 from copilot.triage import triage_message
 
 
@@ -228,7 +229,7 @@ def run_chat(
     if model is None:
         model = get_model()
     if store is None:
-        store = Store(data_dir="data", today=store_today())
+        store = Store(data_dir="data", today=store_today(), db_path=ticket_db_path())
     if log_path is None:
         log_path = _default_log_path()
     if input_fn is None:
@@ -292,13 +293,69 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Show the last N log lines in a readable form",
     )
+    staff = subparsers.add_parser("staff", help="Manage customer tickets")
+    commands = staff.add_subparsers(dest="staff_command", required=True)
+    commands.add_parser("tickets", help="List active customer tickets")
+    commands.add_parser("ticket", help="View a ticket").add_argument("ticket_id")
+    for name, argument in (("reply", "text"), ("status", "status"), ("reject", "reason")):
+        command = commands.add_parser(name)
+        command.add_argument("ticket_id")
+        command.add_argument(argument)
+    commands.add_parser("approve", help="Approve an eligible refund").add_argument("ticket_id")
     return parser
+
+
+def _run_staff(args: argparse.Namespace) -> int:
+    path = ticket_db_path()
+    desk = TicketDesk(path)
+    if args.staff_command == "tickets":
+        for ticket in desk.open_tickets():
+            print(f"{ticket['ticket_id']}  {ticket['priority']}  {ticket['status']}  {ticket['summary']}")
+        return 0
+
+    ticket = desk.get(args.ticket_id)
+    if ticket is None:
+        print("Ticket not found.")
+        return 1
+    if args.staff_command == "ticket":
+        print(json.dumps(ticket, ensure_ascii=False, indent=2))
+        return 0
+    if args.staff_command == "reply":
+        result = desk.reply(args.ticket_id, args.text)
+        status = "waiting_on_customer"
+    elif args.staff_command == "status":
+        result = desk.set_status(args.ticket_id, args.status)
+        status = args.status
+    else:
+        status = "resolved"
+        if args.staff_command == "approve":
+            result = approve_refund_ticket(desk, Store(db_path=path), args.ticket_id)
+        else:
+            result = reject_refund_ticket(desk, args.ticket_id, args.reason)
+    if not result["ok"]:
+        print(result["error"])
+        return 1
+
+    fields = {"customer_id": ticket["customer_id"], "thread_id": f"staff:{args.ticket_id}"}
+    log_event(
+        _default_log_path(), "ticket_updated", ticket_id=args.ticket_id, status=status, **fields,
+    )
+    print(f"{args.ticket_id}: {status}")
+    if args.staff_command == "approve":
+        log_event(
+            _default_log_path(), "refund_paid", refund_id=result["refund_id"],
+            amount=result["amount"], **fields,
+        )
+        print(f"{result['refund_id']}: Rs {result['amount']}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "chat":
         return run_chat()
+    if args.command == "staff":
+        return _run_staff(args)
     if args.command == "rebuild-index":
         collection = os.getenv("QDRANT_COLLECTION", "").strip() or "quickbasket_help"
         embeddings = get_embeddings()

@@ -17,6 +17,10 @@ from qdrant_client import QdrantClient
 load_dotenv()
 
 
+def ticket_db_path() -> str:
+    return os.getenv("DB_PATH", "").strip() or "db/quickbasket.db"
+
+
 def store_today() -> str:
     """Return the store's current date as text, like "2026-12-21"."""
     today = os.getenv("STORE_TODAY")

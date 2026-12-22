@@ -32,14 +32,14 @@ from copilot.agent import (
     build_agent,
 )
 from copilot.customer_agent import (
-    _CustomerDesk, _SERVICE_REPLY, _StoreDesk, _public_tickets, _ticket_info,
+    _CustomerDesk, _CustomerHandover, _SERVICE_REPLY, _public_tickets, _ticket_info,
     build_customer_agent, chat_once, check_login, load_customers,
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event, summarize_logs
 from copilot.safety import check_input, mask_pii
 from copilot.store import Store
-from copilot.triage import LEGAL_WORDS, SAFETY_WORDS, _matches_any
+from copilot.tickets import TicketDesk, detect_handover
 
 
 class ThreadRequest(BaseModel):
@@ -465,7 +465,7 @@ def create_staff_app(
 
 def create_configured_app() -> FastAPI:
     """Uvicorn factory for normal startup with the configured model and store."""
-    return create_staff_app(model=config.get_model(), store=Store())
+    return create_staff_app(model=config.get_model(), store=Store(db_path=config.ticket_db_path()))
 
 
 class _CustomerLoginRequest(BaseModel):
@@ -483,19 +483,6 @@ class _CustomerChatRequest(BaseModel):
         if not value.strip():
             raise ValueError("Chat ID is required")
         return value
-
-
-def detect_handover(message: str) -> str | None:
-    if _matches_any(message, SAFETY_WORDS):
-        return "safety"
-    if _matches_any(message, LEGAL_WORDS):
-        return "legal"
-    phrases = (
-        "human", "real person", "talk to someone", "talk to a person",
-        "customer care", "manager", "agent se baat", "insaan se baat",
-        "kisi se baat", "banday se baat",
-    )
-    return "asked_for_human" if _matches_any(message, phrases) else None
 
 
 def _within_window(times: dict[str, deque[float]], customer_id: str, now: float) -> deque[float]:
@@ -517,9 +504,11 @@ def create_app(
 ) -> FastAPI:
     """Build the authenticated customer service with isolated app state."""
     model = config.get_model() if model is None else model
-    store = Store() if store is None else store
-    desk = _StoreDesk(store) if desk is None else desk
+    path = config.ticket_db_path()
+    store = Store(db_path=path) if store is None else store
+    desk = TicketDesk(path) if desk is None else desk
     customers = load_customers() if customers is None else customers
+    handover = _CustomerHandover(model, desk, customers, log_path)
     if frontend_origin is None:
         frontend_origin = os.getenv("FRONTEND_ORIGIN", "")
     if max_messages is None:
@@ -628,20 +617,19 @@ def create_app(
             try:
                 reason = detect_handover(message) if check_input(message) is None else None
                 if reason is not None:
-                    created = desk.create(customer_id, reason, mask_pii(message).strip()[:200])
+                    created = handover.create(customer_id, reason, message, thread_id=thread_id)
                     if not created.get("ok"):
                         raise RuntimeError("Customer handover did not create a ticket.")
                     ticket = _ticket_info(created)
-                    if ticket is not None:
-                        log_event(log_path, "escalated", reason=reason, ticket_id=ticket["ticket_id"], **fields)
                 turn = chat_once(agent, customer_id, body.chat_id, message)
             except Exception:
                 log_event(log_path, "error", level="ERROR", where="customer_chat", **fields)
                 log_event(log_path, "message_out", text=_SERVICE_REPLY, **fields)
                 turn = {"reply": _SERVICE_REPLY, "sources": [], "ticket": None}
             if turn["reply"] == GUARD_REPLY:
-                turn.update(sources=[], ticket=None)
-            elif ticket := ticket or turn["ticket"]:
+                turn["sources"] = []
+                ticket = None
+            if ticket := ticket or turn["ticket"]:
                 turn["ticket"] = ticket
                 turn["reply"] = (
                     f"{turn['reply'].rstrip()}\n\nTicket {ticket['ticket_id']} ({ticket['status']}). "
