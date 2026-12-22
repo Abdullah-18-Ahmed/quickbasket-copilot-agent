@@ -1,14 +1,18 @@
-"""OpenAI model and store settings loaded from the environment."""
+"""Chat model, embeddings, vector client, and store settings."""
 
 from __future__ import annotations
 
+import argparse
 import os
+from contextlib import closing
 from typing import cast
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from qdrant_client import QdrantClient
 
 load_dotenv()
 
@@ -75,7 +79,52 @@ def get_model() -> BaseChatModel:
     return cast(BaseChatModel, model)
 
 
+def get_embeddings() -> GoogleGenerativeAIEmbeddings:
+    """Create the embedding model configured for the help center."""
+    model_name = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001").strip()
+    if not model_name:
+        raise RuntimeError("EMBEDDING_MODEL must name an embedding model.")
+
+    raw_dimension = os.getenv("EMBEDDING_DIM", "768")
+    try:
+        dimension = int(raw_dimension)
+    except ValueError as exc:
+        raise RuntimeError("EMBEDDING_DIM must be a positive integer.") from exc
+    if dimension <= 0:
+        raise RuntimeError("EMBEDDING_DIM must be a positive integer.")
+
+    api_key = os.getenv("GOOGLE_API_KEY", "").strip() or os.getenv(
+        "GEMINI_API_KEY", ""
+    ).strip()
+    if not api_key:
+        raise RuntimeError("Set GOOGLE_API_KEY or GEMINI_API_KEY in .env for embeddings.")
+
+    return GoogleGenerativeAIEmbeddings(
+        model=model_name, output_dimensionality=dimension, api_key=api_key
+    )
+
+
+def get_vector_client() -> QdrantClient:
+    """Connect to the configured Qdrant server or local directory."""
+    url = os.getenv("QDRANT_URL", "").strip()
+    if url:
+        api_key = os.getenv("QDRANT_API_KEY", "").strip() or None
+        return QdrantClient(url=url, api_key=api_key)
+    path = os.getenv("QDRANT_PATH", "").strip() or "qdrant_data"
+    return QdrantClient(path=path)
+
+
 def _main() -> None:
+    parser = argparse.ArgumentParser(description="Check QuickBasket configuration.")
+    parser.add_argument("mode", nargs="?", choices=["rag"])
+    if parser.parse_args().mode == "rag":
+        embedding = get_embeddings().embed_query("QuickBasket setup check")
+        print(len(embedding))
+        with closing(get_vector_client()) as client:
+            client.get_collections()
+        print("Qdrant OK")
+        return
+
     model = get_model()
     reply = model.invoke("Reply with one short sentence saying QuickBasket setup works.")
     content = getattr(reply, "content", reply)
