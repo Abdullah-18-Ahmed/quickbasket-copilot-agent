@@ -24,9 +24,9 @@ def make_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str],
     monkeypatch.setattr(config, "get_model", Mock(side_effect=AssertionError("Real model")))
 
     def build(name: str) -> FastAPI:
-        from copilot.api import create_app
+        from copilot.api import create_staff_app
 
-        return create_app(
+        return create_staff_app(
             model=FakeChatModel(),
             store=Store(data_dir="data", today="2026-12-21"),
             checkpointer=InMemorySaver(),

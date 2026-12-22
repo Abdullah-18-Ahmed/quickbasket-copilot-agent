@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Sequence
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, Field
@@ -22,6 +23,26 @@ def fake_embeddings() -> DeterministicFakeEmbedding:
 def memory_qdrant() -> QdrantClient:
     """Return an isolated in-memory Qdrant client."""
     return QdrantClient(":memory:")
+
+
+def help_match(filename: str, heading: str) -> dict[str, Any]:
+    """Return one deterministic search hit from the supplied help pages."""
+    folder = Path(__file__).resolve().parents[1] / "data" / "help"
+    markdown = (folder / filename).read_text(encoding="utf-8")
+    title = markdown.splitlines()[0].removeprefix("# ")
+    _, body = markdown.split(f"## {heading}\n", maxsplit=1)
+    return {
+        "found": True,
+        "results": [
+            {
+                "text": body.split("\n## ", maxsplit=1)[0].strip(),
+                "source": f"{title} › {heading}",
+                "file": filename,
+                "score": 0.95,
+            }
+        ],
+        "error": None,
+    }
 
 
 class FakeChatModel(BaseChatModel):
@@ -157,3 +178,13 @@ class FakeChatModel(BaseChatModel):
             return parsed
 
         return RunnableLambda(_invoke)
+
+
+def last_tool_reply(model: FakeChatModel, name: str) -> ToolMessage:
+    """Find the latest result of a named tool that the model received."""
+    return next(
+        message
+        for call in reversed(model.received_messages)
+        for message in reversed(call)
+        if isinstance(message, ToolMessage) and message.name == name
+    )
