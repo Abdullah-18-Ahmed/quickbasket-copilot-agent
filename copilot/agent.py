@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from langchain.agents.middleware import (
     ToolErrorMiddleware,
     hook_config,
 )
+from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -40,11 +42,21 @@ FLAG_TICKET_SUMMARY = "Chat blocked 3 times"
 BLOCKS_BEFORE_FLAG = 3
 MODEL_CALLS_PER_MESSAGE = 8
 REFUNDS_PER_CHAT = 2
+REFUND_PREFLIGHT_REFUSAL = "refund_preflight_refusal"
 
 
 class _GuardState(AgentState):  # type: ignore[type-arg]
     blocked_count: int
     flagged: bool
+
+
+@dataclass
+class ConversationGuards:
+    """Shared guardrail counters when web chat and refund review use different checkpoints."""
+
+    blocked_count: int = 0
+    flagged: bool = False
+    refund_requests: int = 0
 
 
 def _json_result(result: Any) -> str:
@@ -75,7 +87,7 @@ def _current_thread_id() -> str | None:
     except RuntimeError:
         return None
     configurable = config.get("configurable", {})
-    thread_id = configurable.get("thread_id")
+    thread_id = configurable.get("qb_thread_id", configurable.get("thread_id"))
     return str(thread_id) if thread_id is not None else None
 
 
@@ -108,10 +120,25 @@ class _RefundApprovalMiddleware(HumanInTheLoopMiddleware):
             interrupt_on={
                 "issue_refund": {
                     "allowed_decisions": ["approve", "reject"],
+                    "when": self._requires_review,
                 }
             }
         )
         self._log_path = Path(log_path)
+
+    @staticmethod
+    def _requires_review(request: ToolCallRequest) -> bool:
+        # Preflight refusals already answered the tool call and cannot execute.
+        for message in reversed(request.state["messages"]):
+            if isinstance(message, AIMessage):
+                break
+            if (
+                isinstance(message, ToolMessage)
+                and message.tool_call_id == request.tool_call["id"]
+                and message.additional_kwargs.get(REFUND_PREFLIGHT_REFUSAL)
+            ):
+                return False
+        return True
 
     def _process_decision(
         self,
@@ -275,11 +302,19 @@ def _last_human(state: Any) -> Any:
     return last if getattr(last, "type", "") == "human" else None
 
 
-def _register_block(state: Any, store: Store, log_path: Path) -> dict[str, Any]:
+def _register_block(
+    state: Any, store: Store, log_path: Path, guards: ConversationGuards | None,
+) -> dict[str, Any]:
     """Count one blocked message for this chat; flag the chat once at 3 (G4)."""
-    count = int(state.get("blocked_count", 0) or 0) + 1
+    count = int(state.get("blocked_count", 0) or 0)
+    flagged = state.get("flagged", False)
+    if isinstance(guards, ConversationGuards):
+        count = max(count, guards.blocked_count)
+        flagged = flagged or guards.flagged
+        guards.blocked_count = count + 1
+    count += 1
     updates: dict[str, Any] = {"blocked_count": count}
-    if count >= BLOCKS_BEFORE_FLAG and not state.get("flagged", False):
+    if count >= BLOCKS_BEFORE_FLAG and not flagged:
         ticket = store.create_ticket(FLAG_TICKET_SUMMARY, "other", "high")
         log_event(
             log_path,
@@ -289,6 +324,8 @@ def _register_block(state: Any, store: Store, log_path: Path) -> dict[str, Any]:
             **_thread_fields(),
         )
         updates["flagged"] = True
+        if isinstance(guards, ConversationGuards):
+            guards.flagged = True
     return updates
 
 
@@ -303,7 +340,6 @@ class _InputGuardMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["end"])
     def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        del runtime
         last = _last_human(state)
         if last is None:
             return None
@@ -319,7 +355,7 @@ class _InputGuardMiddleware(AgentMiddleware):
             text=text,
             **_thread_fields(),
         )
-        updates = _register_block(state, self._store, self._log_path)
+        updates = _register_block(state, self._store, self._log_path, getattr(runtime, "context", None))
         updates["messages"] = [AIMessage(content=GUARD_REPLY)]
         updates["jump_to"] = "end"
         return updates
@@ -341,6 +377,7 @@ def _segment_start(messages: list[Any]) -> int:
         elif (
             isinstance(message, ToolMessage)
             and message.name == "issue_refund"
+            and not message.additional_kwargs.get(REFUND_PREFLIGHT_REFUSAL)
             and "limit" not in _message_text(message.content).lower()
         ):
             start = index + 1
@@ -393,7 +430,6 @@ class _RefundLimitMiddleware(AgentMiddleware):
         self._log_path = Path(log_path)
 
     def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        del runtime
         messages = state.get("messages", []) if isinstance(state, dict) else []
         if not messages:
             return None
@@ -404,6 +440,9 @@ class _RefundLimitMiddleware(AgentMiddleware):
         if not any(call.get("name") == "issue_refund" for call in calls):
             return None
         used = _refund_requests_used(messages[:-1])
+        guards = getattr(runtime, "context", None)
+        if isinstance(guards, ConversationGuards):
+            used = max(used, guards.refund_requests)
         allowed: list[dict[str, Any]] = []
         blocked: list[dict[str, Any]] = []
         for call in calls:
@@ -413,6 +452,8 @@ class _RefundLimitMiddleware(AgentMiddleware):
                     continue
                 used += 1
             allowed.append(call)
+        if isinstance(guards, ConversationGuards):
+            guards.refund_requests = used
         if not blocked:
             return None
         if not allowed:
@@ -434,6 +475,38 @@ class _RefundLimitMiddleware(AgentMiddleware):
         ]
         updated = last.model_copy(update={"tool_calls": allowed})
         return {"messages": [updated, *notices]}
+
+
+class _RefundPreflightMiddleware(AgentMiddleware):
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        last = next(
+            (message for message in reversed(state["messages"]) if isinstance(message, AIMessage)),
+            None,
+        )
+        if last is None:
+            return None
+        refusals = []
+        for call in last.tool_calls:
+            if call["name"] != "issue_refund":
+                continue
+            args = call["args"]
+            check = self._store.check_refund(
+                args.get("order_id", ""), args.get("sku", ""), args.get("reason", "")
+            )
+            if not check["eligible"]:
+                refusals.append(
+                    ToolMessage(
+                        name=call["name"],
+                        tool_call_id=call["id"],
+                        content=_json_result({"ok": False, "error": check["message"]}),
+                        status="error",
+                        additional_kwargs={REFUND_PREFLIGHT_REFUSAL: True},
+                    )
+                )
+        return {"messages": refusals} if refusals else None
 
 
 class _PiiInputMiddleware(AgentMiddleware):
@@ -461,7 +534,6 @@ class _ReplyGuardMiddleware(AgentMiddleware):
         self._log_path = Path(log_path)
 
     def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        del runtime
         messages = state.get("messages", []) if isinstance(state, dict) else []
         if not messages:
             return None
@@ -478,7 +550,7 @@ class _ReplyGuardMiddleware(AgentMiddleware):
                 level="WARNING",
                 **_thread_fields(),
             )
-            updates = _register_block(state, self._store, self._log_path)
+            updates = _register_block(state, self._store, self._log_path, getattr(runtime, "context", None))
             updates["messages"] = [last.model_copy(update={"content": GUARD_REPLY})]
             return updates
         masked = mask_pii(text)
@@ -509,10 +581,10 @@ def _build_middleware(log_path: str | Path, store: Store) -> list[Any]:
         _InputGuardMiddleware(store, log_file),
         _PiiInputMiddleware(),
         _ModelCallLimitMiddleware(),
-        # after_model hooks run in reverse list order. The refund limit sits
-        # after the approval hook in the list, so it runs first and a request
-        # past the limit is removed before staff are asked (G9-c).
+        # after_model hooks run in reverse list order: first limit refund
+        # requests, then answer ineligible requests, and only then ask staff.
         _RefundApprovalMiddleware(log_file),
+        _RefundPreflightMiddleware(store),
         _RefundLimitMiddleware(log_file),
         ToolErrorMiddleware(on_error=on_tool_error, tools=TOOL_NAMES),
         _ToolCallLoggingMiddleware(log_file),
@@ -601,6 +673,7 @@ def build_agent(
     return create_agent(
         model=model,
         tools=tools,
+        context_schema=ConversationGuards,
         system_prompt=_build_system_prompt(),
         middleware=_build_middleware(log_path, store),
         checkpointer=checkpointer,

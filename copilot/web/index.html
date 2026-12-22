@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142c24">
+  <title>QuickBasket Support Copilot</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23142c24'/%3E%3Cpath d='m8 9 4-5 4 5M5 10h14l-2 9H7l-2-9Zm5 3v3m4-3v3' fill='none' stroke='%23e6ead0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-basket" viewBox="0 0 24 24">
+      <path d="m8 9 4-5 4 5M4 10h16l-2 9H6l-2-9Zm5 3v3m6-3v3"/>
+    </symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24">
+      <path d="M7 18.5 3.5 21v-6A4 4 0 0 1 3 13V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H8.5a3 3 0 0 0-1.5.5Z"/>
+      <path d="M7.5 8.5h9m-9 4h6"/>
+    </symbol>
+    <symbol id="icon-ticket" viewBox="0 0 24 24">
+      <path d="M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6V5Zm11 2.5v1m0 3v1m0 3v1"/>
+    </symbol>
+    <symbol id="icon-refund" viewBox="0 0 24 24">
+      <path d="M4 11a8 8 0 1 1 1.8 6.2M4 5v6h6"/>
+    </symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24">
+      <path d="M4 4v16h16M8 15l4-5 4 2 4-6"/>
+    </symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24"><path d="M5 12h13m-5-5 5 5-5 5"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24">
+      <path d="M20 10a8 8 0 0 0-13.5-4L4 9m0-5v5h5m-5 5a8 8 0 0 0 13.5 4l2.5-3m0 5v-5h-5"/>
+    </symbol>
+  </svg>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <div class="shell">
+    <header class="sidebar">
+      <div class="brand">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-basket"></use></svg></span>
+        <div class="brand-name">QuickBasket <span>Support Copilot</span></div>
+      </div>
+      <nav aria-label="Staff tools">
+        <button type="button" data-view="Chat" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-chat"></use></svg>Chat</button>
+        <button type="button" data-view="Tickets"><svg class="icon" aria-hidden="true"><use href="#icon-ticket"></use></svg>Tickets</button>
+        <button type="button" data-view="Refunds"><svg class="icon" aria-hidden="true"><use href="#icon-refund"></use></svg>Refunds</button>
+        <button type="button" data-view="Activity"><svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>Activity</button>
+      </nav>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <header class="page-heading">
+        <div>
+          <h1 id="page-title">Chat</h1>
+          <p id="page-description">Work through customer messages.</p>
+        </div>
+        <button id="refresh" class="secondary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>Refresh</button>
+      </header>
+
+      <div id="workspace" class="workspace">
+        <aside class="threads" aria-label="Conversations">
+          <div class="threads-header">
+            <h2>Conversations</h2>
+            <button id="new-chat" class="secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>New Chat</button>
+          </div>
+          <ul id="thread-list"></ul>
+        </aside>
+
+        <section class="conversation" aria-label="Chat">
+          <header class="conversation-header">
+            <span class="thread-mark"><svg class="icon" aria-hidden="true"><use href="#icon-chat"></use></svg></span>
+            <h2 id="conversation-title">Chat</h2>
+          </header>
+          <div class="conversation-body">
+            <div id="chat-empty" class="chat-empty">
+              <svg class="empty-illustration" viewBox="0 0 96 82" aria-hidden="true">
+                <rect x="7" y="4" width="72" height="72" rx="36" fill="#e8eee3"/>
+                <path d="M26 41h36l-4.6 21H30.6L26 41Zm-3-4h42v5H23z" fill="#fcfdf9" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <path d="m34 37 10-12 10 12m-17 9 1.5 11m6-11v11m7.5-11-1.5 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M66 15h18a4 4 0 0 1 4 4v11a4 4 0 0 1-4 4h-9l-7 5v-5h-2a4 4 0 0 1-4-4V19a4 4 0 0 1 4-4Z" fill="#f4e5c9" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <path d="M69 22h12m-12 5h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+              <h3>Start a conversation</h3>
+              <p>Enter a customer message to look up an order, find a product, or check refund eligibility.</p>
+            </div>
+            <div id="transcript" role="log" aria-label="Conversation"></div>
+          </div>
+          <div class="conversation-footer">
+            <p id="progress" role="status"></p>
+            <p id="chat-error" role="alert" hidden></p>
+            <form id="composer">
+              <label for="message">Customer message</label>
+              <div class="composer-field">
+                <input id="message" type="text" placeholder="Enter a customer message" enterkeyhint="send" required>
+                <button id="send" class="primary" type="submit">Send <svg class="icon" aria-hidden="true"><use href="#icon-send"></use></svg></button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </div>
+
+      <section id="dashboard" class="dashboard" aria-labelledby="page-title" hidden>
+        <p id="review-error" role="alert" hidden></p>
+        <section id="review" aria-labelledby="review-title" hidden>
+          <h3 id="review-title" tabindex="-1">Refund review</h3>
+          <p id="review-progress" role="status"></p>
+          <dl class="refund-details">
+            <div><dt>Order</dt><dd id="review-order"></dd></div>
+            <div><dt>SKU</dt><dd id="review-sku"></dd></div>
+            <div><dt>Refund reason</dt><dd id="review-reason"></dd></div>
+            <div><dt>Amount</dt><dd id="review-amount"></dd></div>
+          </dl>
+          <label for="decision-reason">Decision reason</label>
+          <p id="reason-help">Required when rejecting a refund.</p>
+          <div class="review-controls">
+            <input id="decision-reason" type="text" aria-describedby="reason-help">
+            <div class="actions">
+              <button id="reject" class="secondary" type="button">Reject</button>
+              <button id="approve" class="primary" type="button">Approve</button>
+            </div>
+          </div>
+        </section>
+        <div class="dashboard-state">
+          <svg id="dashboard-icon" class="icon" aria-hidden="true" hidden><use></use></svg>
+          <p id="dashboard-status" role="status"></p>
+        </div>
+        <div id="dashboard-data" role="region" aria-label="Dashboard results"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
