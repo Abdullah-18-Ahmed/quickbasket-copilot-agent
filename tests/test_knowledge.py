@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.models import QueryResponse
 
 from copilot import cli, config
 from tests.fakes import fake_embeddings, memory_qdrant
@@ -246,10 +247,11 @@ def test_K5a_two_rebuilds_replace_stale_chunks_without_duplicates(
     obsolete_text = "Obsolete delivery fee: Rs 999."
     monkeypatch.setenv("QDRANT_PATH", path)
     monkeypatch.setenv("QDRANT_COLLECTION", collection)
-    vector = fake_embeddings().embed_query(obsolete_text)
+    vector = fake_embeddings().embed_query(obsolete_text)[:32]
     with closing(QdrantClient(path=path)) as client:
         client.create_collection(
-            collection, vectors_config=models.VectorParams(size=64, distance=models.Distance.COSINE)
+            collection,
+            vectors_config=models.VectorParams(size=len(vector), distance=models.Distance.COSINE),
         )
         client.upsert(
             collection,
@@ -308,8 +310,9 @@ def test_K6a_returns_top_three_with_source_text_and_score() -> None:
         _scored_passage(index, PAYMENT_METHODS, "Payment methods", heading, score)
         for index, (heading, score) in enumerate(ranked_sections)
     ]
-    def query_points(*args: Any, limit: int = 10, **kwargs: Any) -> models.QueryResponse:
-        return models.QueryResponse(points=points[:limit])
+
+    def query_points(*args: Any, limit: int = 10, **kwargs: Any) -> QueryResponse:
+        return QueryResponse(points=points[:limit])
 
     client = Mock(spec=QdrantClient)
     client.query_points.side_effect = query_points
@@ -337,7 +340,7 @@ def test_K7a_best_score_below_cutoff_returns_no_results() -> None:
     from copilot.knowledge import HelpSearch
 
     client = Mock(spec=QdrantClient)
-    client.query_points.return_value = models.QueryResponse(
+    client.query_points.return_value = QueryResponse(
         points=[_scored_passage(0, KETTLE_CARE, "Electric kettle care", "Removing limescale", 0.59)]
     )
 
@@ -352,7 +355,7 @@ def test_K7b_best_score_at_cutoff_returns_a_result() -> None:
     from copilot.knowledge import HelpSearch
 
     client = Mock(spec=QdrantClient)
-    client.query_points.return_value = models.QueryResponse(
+    client.query_points.return_value = QueryResponse(
         points=[_scored_passage(0, KETTLE_CARE, "Electric kettle care", "Removing limescale", 0.60)]
     )
 
