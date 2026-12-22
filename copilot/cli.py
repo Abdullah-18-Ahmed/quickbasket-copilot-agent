@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_model, store_today
+from copilot.config import get_embeddings, get_model, get_vector_client, store_today
+from copilot.knowledge import build_index
 from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
 from copilot.triage import triage_message
@@ -275,6 +278,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="copilot")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("chat", help="Chat with the support copilot")
+    subparsers.add_parser("rebuild-index", help="Rebuild the help center search index")
     triage_parser = subparsers.add_parser(
         "triage",
         help="Triage one customer message",
@@ -295,6 +299,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "chat":
         return run_chat()
+    if args.command == "rebuild-index":
+        collection = os.getenv("QDRANT_COLLECTION", "").strip() or "quickbasket_help"
+        embeddings = get_embeddings()
+        with closing(get_vector_client()) as client:
+            counts = build_index(client, embeddings, collection=collection)
+        print(f"Pages indexed: {counts['pages']}")
+        print(f"Chunks indexed: {counts['chunks']}")
+        return 0
     if args.command == "triage":
         result = triage_message(args.message, get_model())
         print(json.dumps(result.model_dump(), ensure_ascii=False))
