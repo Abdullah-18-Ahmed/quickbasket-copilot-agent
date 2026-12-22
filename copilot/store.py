@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from pathlib import Path
 from threading import Lock
@@ -30,7 +34,10 @@ def _normalize_reason(reason: str) -> str:
 
 
 class Store:
-    def __init__(self, data_dir: str = "data", today: str | None = None) -> None:
+    def __init__(
+        self, data_dir: str | Path = "data", today: str | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
         data_path = Path(data_dir)
         orders = json.loads((data_path / "orders.json").read_text(encoding="utf-8"))
         products = json.loads((data_path / "products.json").read_text(encoding="utf-8"))
@@ -46,6 +53,39 @@ class Store:
         self._refund_lock = Lock()
         self._tickets: list[dict[str, Any]] = []
         self._ticket_lock = Lock()
+        self._database_path: Path | None = None
+        self._database: sqlite3.Connection | None = None
+        self._database_lock = Lock()
+        self._refund_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
+            "refund_connection", default=None
+        )
+        if db_path is not None:
+            if str(db_path) != ":memory:":
+                self._database_path = Path(db_path).resolve()
+                self._database_path.parent.mkdir(parents=True, exist_ok=True)
+            self._database = sqlite3.connect(
+                str(self._database_path or ":memory:"), check_same_thread=False
+            )
+            self._database.executescript("""
+                CREATE TABLE IF NOT EXISTS refunds (
+                    id INTEGER PRIMARY KEY, order_id TEXT NOT NULL,
+                    sku TEXT NOT NULL COLLATE NOCASE, reason TEXT NOT NULL,
+                    amount INTEGER NOT NULL, UNIQUE(order_id, sku)
+                );
+                CREATE TABLE IF NOT EXISTS staff_tickets (
+                    id INTEGER PRIMARY KEY, summary TEXT NOT NULL,
+                    category TEXT NOT NULL, priority TEXT NOT NULL, order_id TEXT
+                );
+            """)
+
+    @contextmanager
+    def _using_refund_connection(self, connection: sqlite3.Connection) -> Iterator[None]:
+        """Join the transaction that will also resolve a customer refund ticket."""
+        token = self._refund_connection.set(connection)
+        try:
+            yield
+        finally:
+            self._refund_connection.reset(token)
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         normalized = normalize_order_id(order_id)
@@ -216,11 +256,7 @@ class Store:
                 "amount": 0,
                 "message": "This item is past the refund time limit.",
             }
-        if any(
-            refund["order_id"] == order["order_id"]
-            and refund["sku"].lower() == item["sku"].lower()
-            for refund in self._refunds
-        ):
+        if self._was_refunded(order["order_id"], item["sku"]):
             return {
                 "eligible": False,
                 "amount": 0,
@@ -232,9 +268,29 @@ class Store:
             "message": "Refund is eligible.",
         }
 
+    def _was_refunded(self, order_id: str, sku: str) -> bool:
+        sql = "SELECT 1 FROM refunds WHERE order_id = ? AND sku = ?"
+        connection = self._refund_connection.get()
+        if connection is not None:
+            return connection.execute(sql, (order_id, sku)).fetchone() is not None
+        if self._database is not None:
+            with self._database_lock:
+                return self._database.execute(sql, (order_id, sku)).fetchone() is not None
+        return any(
+            refund["order_id"] == order_id and refund["sku"].lower() == sku.lower()
+            for refund in self._refunds
+        )
+
     def issue_refund(
         self, order_id: str, sku: str, reason: str
     ) -> dict[str, Any]:
+        connection = self._refund_connection.get()
+        if connection is not None:
+            return self._issue_refund(order_id, sku, reason)
+        if self._database is not None:
+            with self._database_lock, self._database, self._using_refund_connection(self._database):
+                self._database.execute("BEGIN IMMEDIATE")
+                return self._issue_refund(order_id, sku, reason)
         with self._refund_lock:
             return self._issue_refund(order_id, sku, reason)
 
@@ -255,19 +311,30 @@ class Store:
         )
         if item is None:
             return {"ok": False, "error": "Item is not in this order."}
-        refund_id = f"RF-{len(self._refunds) + 1:04d}"
-        self._refunds.append(
-            {
-                "refund_id": refund_id,
-                "order_id": order["order_id"],
-                "sku": item["sku"],
-                "reason": _normalize_reason(reason),
-                "amount": check["amount"],
-            }
-        )
+        values = (order["order_id"], item["sku"], _normalize_reason(reason), check["amount"])
+        connection = self._refund_connection.get()
+        if connection is not None:
+            cursor = connection.execute(
+                "INSERT INTO refunds (order_id, sku, reason, amount) VALUES (?, ?, ?, ?)", values
+            )
+            refund_id = f"RF-{cursor.lastrowid:04d}"
+        else:
+            refund_id = f"RF-{len(self._refunds) + 1:04d}"
+            fields = ("refund_id", "order_id", "sku", "reason", "amount")
+            self._refunds.append(dict(zip(fields, (refund_id, *values))))
         return {"ok": True, "refund_id": refund_id, "amount": check["amount"]}
 
     def list_refunds(self) -> list[dict[str, Any]]:
+        if self._database is not None:
+            with self._database_lock:
+                rows = self._database.execute(
+                    "SELECT id, order_id, sku, reason, amount FROM refunds ORDER BY id"
+                ).fetchall()
+            return [
+                {"refund_id": f"RF-{number:04d}", "order_id": order_id,
+                 "sku": sku, "reason": reason, "amount": amount}
+                for number, order_id, sku, reason, amount in rows
+            ]
         return [dict(refund) for refund in self._refunds]
 
     def create_ticket(
@@ -304,6 +371,14 @@ class Store:
             ):
                 return {"ok": False, "error": "Order not found."}
         with self._ticket_lock:
+            if self._database is not None:
+                with self._database_lock, self._database:
+                    cursor = self._database.execute(
+                        """INSERT INTO staff_tickets (summary, category, priority, order_id)
+                           VALUES (?, ?, ?, ?)""",
+                        (mask_pii(summary), category, priority, normalized_order_id),
+                    )
+                    return {"ok": True, "ticket_id": f"T-{cursor.lastrowid:04d}"}
             ticket_id = f"T-{len(self._tickets) + 1:04d}"
             self._tickets.append(
                 {
@@ -317,5 +392,15 @@ class Store:
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
+        if self._database is not None:
+            with self._database_lock:
+                rows = self._database.execute(
+                    "SELECT id, summary, category, priority, order_id FROM staff_tickets ORDER BY id"
+                ).fetchall()
+            return [
+                {"ticket_id": f"T-{number:04d}", "summary": summary, "category": category,
+                 "priority": priority, "order_id": order_id}
+                for number, summary, category, priority, order_id in rows
+            ]
         with self._ticket_lock:
             return [dict(ticket) for ticket in self._tickets]
