@@ -1,7 +1,7 @@
 # Spec: Staff chat, refund decisions and activity dashboard
 
 - Feature: Bonus 3–4 Backend and frontend
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
 
