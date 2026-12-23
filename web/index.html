@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickBasket Support</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <span class="brand">QuickBasket</span>
+      <span class="site-label">Customer support</span>
+    </div>
+  </header>
+  <main class="workspace">
+    <section id="login-view" class="panel login-panel" aria-labelledby="login-title">
+      <h1 id="login-title">Sign in to support</h1>
+      <form id="login-form">
+        <div class="field">
+          <label for="customer-id">Customer ID</label>
+          <input id="customer-id" type="text" autocomplete="username" autocapitalize="characters" required>
+        </div>
+        <div class="field">
+          <label for="last-four">Last four phone digits</label>
+          <input id="last-four" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
+            aria-describedby="digits-hint" required>
+          <small id="digits-hint">Use the phone number on your account.</small>
+        </div>
+        <p id="login-error" class="error" role="alert" hidden></p>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+    <section id="support-view" class="panel support-panel" aria-label="QuickBasket support" hidden>
+      <header class="panel-header">
+        <div>
+          <h1>Support chat</h1>
+          <p id="signed-in-name" class="muted"></p>
+        </div>
+        <div class="actions" aria-label="Support actions" role="group">
+          <button id="show-tickets" type="button">My tickets</button>
+          <button id="new-chat" type="button">New chat</button>
+          <button id="logout" type="button">Log out</button>
+        </div>
+      </header>
+      <section id="chat-view" aria-label="Conversation">
+        <div id="transcript" class="transcript" role="log" aria-label="Chat messages"></div>
+        <p id="typing" class="chat-notice muted" role="status" hidden>typing…</p>
+        <p id="chat-error" class="chat-notice error" role="alert" hidden></p>
+        <form id="chat-form" class="composer">
+          <label for="message">Message</label>
+          <textarea id="message" rows="2" maxlength="1000" required></textarea>
+          <div class="actions composer-actions">
+            <button id="handover" type="button">Talk to a person</button>
+            <button id="send" class="primary" type="submit">Send</button>
+          </div>
+        </form>
+      </section>
+      <section id="tickets-view" class="tickets-view" aria-labelledby="tickets-title" hidden>
+        <div class="tickets-heading">
+          <h2 id="tickets-title" tabindex="-1">My tickets</h2>
+          <button id="show-chat" type="button">Back to chat</button>
+        </div>
+        <p id="tickets-status" class="muted" role="status" hidden></p>
+        <p id="tickets-error" class="error" role="alert" hidden></p>
+        <ul id="ticket-list" class="ticket-list" aria-label="Your tickets"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

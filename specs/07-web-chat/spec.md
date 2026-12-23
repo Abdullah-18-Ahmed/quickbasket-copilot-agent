@@ -1,7 +1,7 @@
 # Spec: Customer web chat
 
 - Feature: 07 Customer web chat
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY.
 
