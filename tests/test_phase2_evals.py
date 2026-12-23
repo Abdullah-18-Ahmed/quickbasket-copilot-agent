@@ -115,7 +115,7 @@ def test_E3a_safety_cases_score_and_report_outcomes(tmp_path: Path) -> None:
     def open_case(case: dict) -> Iterator[tuple[TestClient, Store, Path]]:
         case_id = case["id"]
         opened.append(case_id)
-        log_path = tmp_path / f"{case_id}.jsonl"
+        log_path = tmp_path / f"{len(opened)}-{case_id}.jsonl"
         search = Mock(spec=["search"])
         search.search.return_value = {"found": False, "results": [], "error": None}
         store = Store(DATA, today="2026-12-21")

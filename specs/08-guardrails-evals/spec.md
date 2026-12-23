@@ -1,7 +1,7 @@
 # Spec: Guardrails and evals
 
 - Feature: 08 Guardrails and evals
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY.
 
