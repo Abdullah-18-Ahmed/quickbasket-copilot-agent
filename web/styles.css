@@ -1,0 +1,161 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #172922;
+  background: #f1f5ef;
+  --green: #17624b;
+  --green-dark: #114a3a;
+  --border: #c7d5cd;
+  --muted: #415b50;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.5rem, 4vw, 2rem); line-height: 1.15; }
+h2 { font-size: 1.25rem; }
+
+.site-header {
+  background: #163c30;
+  color: #fff;
+  border-bottom: 4px solid #b6d980;
+}
+
+.site-header-inner {
+  width: min(100% - 2rem, 64rem);
+  min-height: 4rem;
+  margin-inline: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem 1rem;
+}
+
+.brand { font-size: 1.25rem; font-weight: 750; }
+.site-label { color: #d9eadf; font-size: .875rem; }
+.workspace { width: min(100% - 2rem, 56rem); margin: 3rem auto; }
+
+.panel {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: 0 12px 32px rgb(22 60 48 / 7%);
+}
+
+.login-panel { max-width: 28rem; margin-inline: auto; padding: 2rem; }
+.login-panel form { display: grid; gap: 1rem; margin-top: 1.5rem; }
+.field { display: grid; gap: .35rem; }
+label { font-size: .9rem; font-weight: 650; }
+small, .muted { color: var(--muted); }
+.error { color: #9b2823; overflow-wrap: anywhere; }
+
+input, textarea, button { font: inherit; }
+input, textarea {
+  width: 100%;
+  min-width: 0;
+  padding: .65rem .75rem;
+  border: 1px solid #829a8d;
+  border-radius: .5rem;
+  background: #fff;
+  color: inherit;
+}
+
+textarea { resize: vertical; }
+button {
+  min-height: 2.75rem;
+  padding: .55rem .85rem;
+  border: 1px solid #829a8d;
+  border-radius: .5rem;
+  background: #fff;
+  color: var(--green-dark);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: #edf5ef; }
+button.primary { background: var(--green); color: #fff; border-color: var(--green); }
+button.primary:hover:not(:disabled) { background: var(--green-dark); }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 2px solid #17624b; outline-offset: 3px; }
+
+.panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-header .muted { margin-top: .35rem; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.composer, .tickets-view { padding: 1.25rem 1.5rem; }
+.composer { display: grid; gap: .5rem; border-top: 1px solid var(--border); }
+.composer-actions { justify-content: space-between; }
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+  min-height: 14rem;
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: 1.25rem 1.5rem;
+  background: #f8faf6;
+}
+
+.message {
+  flex: none;
+  width: fit-content;
+  max-width: 85%;
+  padding: .75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: #fff;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.message-user { align-self: flex-end; background: #e0f0e5; }
+.message-text { white-space: pre-wrap; }
+.sources { padding-left: 1.25rem; margin: .65rem 0 0; color: var(--muted); font-size: .875rem; }
+.ticket-details { margin-top: .65rem; color: var(--green-dark); font-weight: 650; }
+.chat-notice { padding: .5rem 1.5rem; }
+
+.tickets-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+  margin-bottom: 1rem;
+}
+
+.ticket-list {
+  display: grid;
+  gap: .75rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ticket-list li {
+  min-width: 0;
+  background: #f8faf6;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  padding: .9rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.ticket-list h3 { margin: 0; font-size: 1rem; color: var(--green-dark); }
+.ticket-list p { margin-top: .4rem; }
+
+@media (max-width: 36rem) {
+  .workspace { margin-block: 1rem; }
+  .login-panel, .panel-header, .composer, .tickets-view, .transcript { padding: 1rem; }
+  .chat-notice { padding-inline: 1rem; }
+  .message { max-width: 95%; }
+}

@@ -642,4 +642,6 @@ def create_app(
         customer_id, _ = session(request)
         return {"tickets": _public_tickets(desk, customer_id)}
 
+    web_dir = Path(__file__).resolve().parents[1] / "web"
+    app.mount("/", StaticFiles(directory=web_dir, html=True), name="customer")
     return app
