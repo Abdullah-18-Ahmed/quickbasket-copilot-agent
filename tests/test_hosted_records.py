@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
@@ -20,8 +22,9 @@ from copilot.customer_state import HostedCustomerState
 from copilot.hosted_migrations import apply_checkpoint_schema, apply_schema
 from copilot.logs import PostgresAuditLog
 from copilot.postgres import PostgresRecords
-from copilot.store import PostgresStore
-from copilot.tickets import PostgresTicketDesk, approve_refund_ticket
+from copilot.sqlite_import import ImportCount, import_sqlite
+from copilot.store import PostgresStore, Store
+from copilot.tickets import PostgresTicketDesk, TicketDesk, approve_refund_ticket
 from tests.fakes import FakeChatModel, last_tool_reply
 from tests.test_ticket_flows import TODAY, _chat, _login, _refund_call, _search, _triage
 
@@ -56,6 +59,65 @@ def postgres_records(monkeypatch: pytest.MonkeyPatch) -> Iterator[PostgresRecord
             yield postgres
         finally:
             setup.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_sqlite_import_rejects_missing_source_without_creating_it(tmp_path: Path) -> None:
+    path = tmp_path / "missing.db"
+    with pytest.raises(sqlite3.OperationalError):
+        import_sqlite(path, PostgresRecords("unused"))
+    assert not path.exists()
+
+
+def test_sqlite_import_preserves_records_and_next_ids(postgres_records: PostgresRecords, tmp_path: Path) -> None:
+    path = tmp_path / "source with spaces.db"
+    store = Store(today=TODAY, db_path=path)
+    desk = TicketDesk(path)
+    ticket = desk.create("C-101", "refund_review", "Check a refund", order_id="QB-1001", refund={
+        "sku": "F-102", "amount": 520, "refund_reason": "missing",
+    })
+    assert desk.reply(ticket["ticket_id"], "We have an update.")["ok"]
+    desk.add_note(ticket["ticket_id"], "Staff note")
+    assert store.create_ticket("Check delivery", "delivery_problem", "high")["ok"]
+    assert store.issue_refund("QB-1001", "F-102", "missing")["ok"]
+    with closing(sqlite3.connect(path)) as source, source:
+        source.execute("UPDATE customer_tickets SET id = 7")
+        source.execute("UPDATE staff_tickets SET id = 11")
+        source.execute("UPDATE refunds SET id = 15")
+    before = path.read_bytes()
+
+    assert import_sqlite(path, postgres_records) == dict.fromkeys(
+        ("customer_tickets", "staff_tickets", "refunds"), ImportCount(1, 1, 1),
+    )
+    assert import_sqlite(path, postgres_records) == dict.fromkeys(
+        ("customer_tickets", "staff_tickets", "refunds"), ImportCount(1, 0, 1),
+    )
+    assert path.read_bytes() == before
+    hosted_desk = PostgresTicketDesk(postgres_records)
+    hosted_store = PostgresStore(postgres_records, today=TODAY)
+    assert hosted_desk.get("T-0007") == desk.get("T-0007")
+    assert hosted_desk.get("T-0007")["status"] == "waiting_on_customer"
+    assert hosted_store.list_tickets() == store.list_tickets()
+    assert hosted_store.list_refunds() == store.list_refunds()
+    assert hosted_desk.create("C-101", "not_found", "New ticket")["ticket_id"] == "T-0008"
+    assert hosted_store.create_ticket("New issue", "other", "normal")["ticket_id"] == "T-0012"
+    assert hosted_store.issue_refund("QB-1002", "G-203", "missing")["refund_id"] == "RF-0016"
+
+
+def test_sqlite_import_rolls_back_on_conflicting_id(postgres_records: PostgresRecords, tmp_path: Path) -> None:
+    path = tmp_path / "source.db"
+    assert TicketDesk(path).create("C-101", "not_found", "Local ticket")["ok"]
+    store = Store(today=TODAY, db_path=path)
+    assert store.issue_refund("QB-1001", "F-102", "missing")["ok"]
+    hosted_store = PostgresStore(postgres_records, today=TODAY)
+    assert hosted_store.issue_refund("QB-1002", "G-203", "missing")["ok"]
+
+    with pytest.raises(RuntimeError, match="refunds ID 1"):
+        import_sqlite(path, postgres_records)
+
+    assert [refund["order_id"] for refund in hosted_store.list_refunds()] == ["QB-1002"]
+    desk = PostgresTicketDesk(postgres_records)
+    assert desk.open_tickets() == []
+    assert desk.create("C-101", "not_found", "Hosted ticket")["ticket_id"] == "T-0001"
 
 
 def test_hosted_customer_refunds_and_concurrent_staff_approvals(
