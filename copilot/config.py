@@ -21,6 +21,14 @@ def ticket_db_path() -> str:
     return os.getenv("DB_PATH", "").strip() or "db/quickbasket.db"
 
 
+def postgres_migration_url() -> str:
+    """Read the Postgres connection used by explicit migration commands."""
+    url = os.getenv("DIRECT_DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("Set DIRECT_DATABASE_URL in .env before running the Postgres migration.")
+    return url
+
+
 def store_today() -> str:
     """Return the store's current date as text, like "2026-12-21"."""
     today = os.getenv("STORE_TODAY")
