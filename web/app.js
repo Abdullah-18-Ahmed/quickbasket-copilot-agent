@@ -5,6 +5,8 @@ const customerId = document.querySelector("#customer-id");
 const lastFour = document.querySelector("#last-four");
 const loginError = document.querySelector("#login-error");
 const supportView = document.querySelector("#support-view");
+const supportNav = document.querySelector("#support-nav");
+const navToggle = document.querySelector("#nav-toggle");
 const chatForm = document.querySelector("#chat-form");
 const messageInput = document.querySelector("#message");
 const sendButton = document.querySelector("#send");
@@ -12,7 +14,10 @@ const handoverButton = document.querySelector("#handover");
 const typing = document.querySelector("#typing");
 const chatError = document.querySelector("#chat-error");
 const transcript = document.querySelector("#transcript");
+const chatEmpty = document.querySelector("#chat-empty");
+const topics = Array.from(chatEmpty.querySelectorAll("[data-question]"));
 const chatView = document.querySelector("#chat-view");
+const chatTitle = document.querySelector("#chat-title");
 const ticketsView = document.querySelector("#tickets-view");
 const ticketsStatus = document.querySelector("#tickets-status");
 const ticketsError = document.querySelector("#tickets-error");
@@ -22,11 +27,43 @@ let session = null;
 let chat = null;
 let ticketLoad = null;
 
+// Keep the composer within the visible area on phones with an on-screen keyboard.
+const viewport = window.visualViewport;
+function fitViewport() {
+  const height = viewport?.scale === 1 ? `${viewport.height}px` : "";
+  document.documentElement.style.setProperty("--viewport-height", height);
+}
+viewport?.addEventListener("resize", fitViewport);
+fitViewport();
+
+function closeSupportOptions() {
+  navToggle.setAttribute("aria-expanded", "false");
+}
+
+navToggle.addEventListener("click", () => {
+  const wasOpen = navToggle.getAttribute("aria-expanded") === "true";
+  navToggle.setAttribute("aria-expanded", String(!wasOpen));
+});
+
+document.addEventListener("click", (event) => {
+  if (!supportNav.contains(event.target)) closeSupportOptions();
+});
+
+supportNav.addEventListener("focusout", (event) => {
+  if (!supportNav.contains(event.relatedTarget)) closeSupportOptions();
+});
+
+supportNav.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || navToggle.getAttribute("aria-expanded") !== "true") return;
+  closeSupportOptions();
+  navToggle.focus();
+});
+
 function createChat() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0")
   ).join("");
-  return { id, pending: false };
+  return { id, pending: false, unread: false };
 }
 
 function showError(element, message = "") {
@@ -87,11 +124,14 @@ loginForm.addEventListener("submit", async (event) => {
     });
     session = { token: result.token };
     chat = createChat();
-    document.querySelector("#signed-in-name").textContent = result.name;
+    const firstName = result.name?.trim().split(/\s+/)[0];
+    document.querySelector("#signed-in-name").textContent = firstName ? `, ${firstName}` : "";
     loginForm.reset();
     loginView.hidden = true;
     supportView.hidden = false;
-    messageInput.focus();
+    supportNav.hidden = false;
+    document.body.classList.add("signed-in");
+    chatTitle.focus();
   } catch (error) {
     showError(loginError, error.message);
   } finally {
@@ -100,12 +140,14 @@ loginForm.addEventListener("submit", async (event) => {
 });
 
 function appendMessage(text, author, sources = [], ticket = null) {
+  chatEmpty.hidden = true;
   const turn = document.createElement("article");
   turn.className = `message message-${author}`;
   turn.setAttribute("aria-label", author === "user" ? "You" : "QuickBasket");
 
   const reply = document.createElement("p");
   reply.className = "message-text";
+  reply.dir = "auto";
   reply.textContent = text;
   turn.append(reply);
 
@@ -127,15 +169,34 @@ function appendMessage(text, author, sources = [], ticket = null) {
     turn.append(details);
   }
   transcript.append(turn);
-  transcript.scrollTop = transcript.scrollHeight;
+  if (chatView.hidden) {
+    chat.unread = true;
+  } else {
+    transcript.scrollTop = transcript.scrollHeight;
+  }
 }
 
 function updatePending() {
   const pending = chat?.pending ?? false;
-  sendButton.disabled = pending;
+  const draft = messageInput.value.trim();
+  sendButton.disabled = pending || !draft;
+  if (!chatEmpty.hidden) {
+    const customDraft = draft.length > 0 && !topics.some(topic => topic.dataset.question === draft);
+    for (const topic of topics) topic.disabled = customDraft;
+  }
   handoverButton.disabled = pending;
   typing.hidden = !pending;
 }
+
+messageInput.addEventListener("input", updatePending);
+
+chatEmpty.addEventListener("click", (event) => {
+  const topic = event.target.closest("[data-question]");
+  if (!topic) return;
+  messageInput.value = topic.dataset.question;
+  updatePending();
+  messageInput.focus();
+});
 
 async function sendMessage(message) {
   const currentSession = session;
@@ -178,11 +239,17 @@ function showChat() {
   ticketLoad = null;
   ticketsView.hidden = true;
   chatView.hidden = false;
-  messageInput.focus();
+  if (chat.unread) {
+    transcript.scrollTop = transcript.scrollHeight;
+    chat.unread = false;
+  }
+  closeSupportOptions();
+  chatTitle.focus();
 }
 
 function clearConversation() {
   transcript.replaceChildren();
+  chatEmpty.hidden = false;
   chatForm.reset();
   showError(chatError);
   updatePending();
@@ -200,6 +267,9 @@ function clearSession(message = "") {
   ticketsView.hidden = true;
   chatView.hidden = false;
   supportView.hidden = true;
+  closeSupportOptions();
+  supportNav.hidden = true;
+  document.body.classList.remove("signed-in");
   document.querySelector("#signed-in-name").textContent = "";
   loginForm.reset();
   loginView.hidden = false;
@@ -234,8 +304,13 @@ function renderTickets(tickets) {
   for (const ticket of tickets) {
     const item = document.createElement("li");
     const title = document.createElement("h3");
-    title.textContent = `${ticket.ticket_id} · ${ticket.status}`;
-    item.append(title);
+    title.textContent = ticket.ticket_id;
+    const status = document.createElement("span");
+    status.className = "ticket-status";
+    status.textContent = ticket.status.replaceAll("_", " ");
+    const heading = document.createElement("header");
+    heading.append(title, status);
+    item.append(heading);
 
     const summary = document.createElement("p");
     summary.textContent = ticket.summary;
@@ -268,6 +343,7 @@ document.querySelector("#show-tickets").addEventListener("click", async () => {
   ticketsStatus.textContent = "Loading tickets…";
   ticketsStatus.hidden = false;
   document.querySelector("#tickets-title").focus();
+  closeSupportOptions();
   try {
     const result = await request("/api/tickets", "Could not load your tickets. Please try again.", {
       auth: currentSession,

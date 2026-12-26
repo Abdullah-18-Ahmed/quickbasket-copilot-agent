@@ -49,9 +49,9 @@ Use the Section 4 names, request fields, and response fields as written.
 ## 5. Screens
 
 - **Login** shows Customer ID, Last four phone digits, Sign in, and an error area. Keep the phone digits as text so leading zeros are accepted.
-- **Chat** shows the transcript, message box, Send, My tickets, Talk to a person, New chat, and Log out. While a chat request is pending, disable both send actions and show “typing…”. Restore controls on completion or failure. Use a readable layout that wraps long answers and source labels on a narrow screen.
+- **Chat** uses a scrollable transcript above a fixed-height input and Send button. Enter submits the message. Disable Send for a blank draft and disable both send actions while a request is pending. Keep New chat visible and move My tickets and Sign out into a disclosure on narrow screens. Size the chat to the visible viewport and respect reduced-motion preferences.
 - **My tickets** shows ticket numbers, statuses, and staff replies, plus an empty message when there are no tickets and a visible error if loading fails. Customers can return to their conversation.
-- **New chat and Log out** discard the current transcript and any late chat response. Logout uses the current token to end the backend session. Clear the page’s session state and show an error if the backend cannot confirm logout.
+- **New chat and Sign out** discard the current transcript and any late chat response. Logout uses the current token to end the backend session. Clear the page’s session state and show an error if the backend cannot confirm logout.
 
 ## 6. Test plan
 
@@ -68,7 +68,7 @@ Use the established Playwright launch setup and send intercepted browser request
 | `test_W6a_talk_to_a_person_creates_handover_ticket` | W6-a — The button uses the current chat and creates or reuses an `asked_for_human` ticket. Verify the reason in the injected desk and the 24-hour reply line in the UI. | `tests/test_web_chat.py` |
 | `test_W7a_new_chat_clears_history_and_changes_chat_id` | W7-a — Clear the transcript, keep the login, and send the follow-up with a different `chat_id`. | `tests/test_web_chat.py` |
 | `test_W7b_logout_clears_view_and_revokes_token` | W7-b — Return to login, clear prior ticket and chat data, and verify that the old token gets 401. | `tests/test_web_chat.py` |
-| `test_W8a_phone_layout_supports_login_chat_and_tickets` | W8-a — At 375 pixels wide use login, card-payment chat, and tickets without horizontal overflow. | `tests/test_web_chat.py` |
+| `test_W8a_responsive_layout_supports_login_chat_and_tickets` | W8-a — Use login, chat, and tickets at phone, tablet, and desktop widths. Verify fixed-height paste, viewport fit, and keyboard menu controls. | `tests/test_web_chat.py` |
 | `test_W8b_assets_have_no_keys_and_requests_stay_local` | W8-b — Record login, chat, tickets, and logout requests. Verify same-origin destinations and inspect the served assets for provider-key or service-secret exposure using fake values. | `tests/test_web_chat.py` |
 
 ## 7. Risks

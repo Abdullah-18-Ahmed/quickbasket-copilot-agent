@@ -22,7 +22,7 @@ from copilot.tickets import TicketDesk
 from tests.fakes import FakeChatModel, help_match
 
 DATA = Path(__file__).resolve().parents[1] / "data"
-ORIGIN = "http://testserver"
+ORIGIN = "http://localhost"
 LOGIN_ERROR = "Wrong customer ID or digits."
 CARD_QUESTION = "Can I pay with a debit card?"
 CARD_ANSWER = "Debit and credit cards are accepted at your door."
@@ -194,7 +194,14 @@ def test_W2a_pending_message_disables_send_until_reply(browser: Browser) -> None
     browser.help_reply(FEE_QUESTION, "03-delivery-times-and-fees.md", "Delivery fee", FEE_ANSWER)
     browser.hold_chat = True
 
-    browser.send(FEE_QUESTION)
+    field = browser.page.get_by_role("textbox", name="Message")
+    send = browser.button("Send")
+    expect(send).to_be_disabled()
+    field.fill("   ")
+    expect(send).to_be_disabled()
+    field.fill(FEE_QUESTION)
+    expect(send).to_be_enabled()
+    field.press("Enter")
     typing = browser.page.get_by_text(re.compile(r"^typing(?:…|\.\.\.)$", re.I))
     expect(browser.page.get_by_text(FEE_QUESTION, exact=True)).to_be_visible()
     expect(browser.button("Send")).to_be_disabled()
@@ -205,7 +212,9 @@ def test_W2a_pending_message_disables_send_until_reply(browser: Browser) -> None
     browser.release_chat()
     expect(browser.page.get_by_text(FEE_ANSWER, exact=True)).to_be_visible()
     expect(typing).to_be_hidden()
-    expect(browser.button("Send")).to_be_enabled()
+    expect(send).to_be_disabled()
+    field.fill(CARD_QUESTION)
+    expect(send).to_be_enabled()
 
 
 def test_W3a_source_appears_below_its_answer(browser: Browser) -> None:
@@ -314,7 +323,7 @@ def test_W7b_logout_clears_view_and_revokes_token(browser: Browser) -> None:
     assert [item["ticket_id"] for item in tickets.value.json()["tickets"]] == ["T-0001"]
 
     with browser.page.expect_response(f"{ORIGIN}/api/logout") as response:
-        browser.button("Log out").click()
+        browser.button("Sign out").click()
 
     assert response.value.json() == {"ok": True}
     assert response.value.request.header_value("authorization") == authorization
@@ -324,27 +333,53 @@ def test_W7b_logout_clears_view_and_revokes_token(browser: Browser) -> None:
     assert browser.client.get("/api/tickets", headers={"Authorization": authorization}).status_code == 401
 
 
-def test_W8a_phone_layout_supports_login_chat_and_tickets(browser: Browser) -> None:
+@pytest.mark.parametrize("width", [320, 375, 768, 1440])
+def test_W8a_responsive_layout_supports_login_chat_and_tickets(browser: Browser, width: int) -> None:
     ticket = browser.desk.create("C-101", "asked_for_human", "Question about card payment")
     assert ticket["ok"]
-    browser.page.set_viewport_size({"width": 375, "height": 812})
+    browser.page.set_viewport_size({"width": width, "height": 812})
     browser.open()
 
-    def fits_phone() -> bool:
+    def fits_screen() -> bool:
         return browser.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
-    assert fits_phone()
+    assert fits_screen()
     browser.login_form("C-101", "4567")
     expect(browser.button("Send")).to_be_visible()
+    field = browser.page.get_by_role("textbox", name="Message")
+    initial = field.bounding_box()
+    assert initial is not None
+    draft = "word " * 150
+    browser.page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
+    browser.page.evaluate("text => navigator.clipboard.writeText(text)", draft)
+    field.focus()
+    field.press("Meta+V" if sys.platform == "darwin" else "Control+V")
+    expect(field).to_have_value(draft)
+    resized = field.bounding_box()
+    assert resized is not None and resized["height"] == initial["height"]
+    assert fits_screen()
     _card_help(browser)
     browser.send(CARD_QUESTION)
     expect(browser.page.get_by_text(CARD_ANSWER, exact=True)).to_be_visible()
-    assert fits_phone()
+    assert fits_screen()
+    if width < 672:
+        browser.page.set_viewport_size({"width": width, "height": 380})
+        expect(field).to_be_in_viewport(ratio=1)
+        browser.page.set_viewport_size({"width": width, "height": 812})
+        menu = browser.button("Support options")
+        expect(browser.button("New chat")).to_be_visible()
+        expect(browser.button("My tickets")).to_be_hidden()
+        menu.press("Enter")
+        expect(menu).to_have_attribute("aria-expanded", "true")
+        browser.button("My tickets").press("Escape")
+        expect(menu).to_be_focused()
+        expect(menu).to_have_attribute("aria-expanded", "false")
+        menu.click()
     with browser.page.expect_response(f"{ORIGIN}/api/tickets") as response:
         browser.button("My tickets").click()
     assert response.value.ok
     expect(browser.page.get_by_text(ticket["ticket_id"], exact=False)).to_be_visible()
-    assert fits_phone()
+    assert fits_screen()
 
 
 def test_W8b_assets_have_no_keys_and_requests_stay_local(browser: Browser) -> None:
@@ -358,7 +393,7 @@ def test_W8b_assets_have_no_keys_and_requests_stay_local(browser: Browser) -> No
     with browser.page.expect_response(f"{ORIGIN}/api/tickets"):
         browser.button("My tickets").click()
     with browser.page.expect_response(f"{ORIGIN}/api/logout"):
-        browser.button("Log out").click()
+        browser.button("Sign out").click()
     expect(browser.page.get_by_label(re.compile("customer id", re.I))).to_be_visible()
 
     paths = {

@@ -2,69 +2,143 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>QuickBasket Support</title>
-  <link rel="stylesheet" href="/styles.css">
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=3">
+  <script src="/app.js?v=3" defer></script>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true" width="0" height="0">
+    <defs>
+      <path id="headset" d="M3 14v-2a9 9 0 0 1 18 0v5c0 3-2 4-5 4h-3M3 12h3a1 1 0 0 1 1 1v5H5a2 2 0 0 1-2-2zm18 0h-3a1 1 0 0 0-1 1v5h3"/>
+      <path id="ticket" d="M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM14 5v2m0 4v2m0 4v2"/>
+      <path id="arrow" d="M4 12h16m-7-7 7 7-7 7"/>
+      <path id="account" d="M8 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>
+    </defs>
+  </svg>
   <header class="site-header">
-    <div class="site-header-inner">
-      <span class="brand">QuickBasket</span>
-      <span class="site-label">Customer support</span>
+    <div class="header-inner">
+      <div class="brand">
+        <svg viewBox="0 0 44 42" aria-hidden="true">
+          <path d="M15 14 22 4m10 10L27 4" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+          <path fill="currentColor" d="M4 12h36q4 0 3 4l-5 18q-1 4-6 4H16q-5 0-6-4l-1-4h7a2 2 0 0 0 0-4H4a2 2 0 0 1 0-4h9a2 2 0 0 0 0-4H4a3 3 0 0 1 0-6"/>
+          <path d="m22 24 4 4 8-9" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        </svg>
+        <span>Quick<span>Basket</span></span>
+      </div>
+      <div class="support-label">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#headset"/></svg>Customer support
+      </div>
+      <nav id="support-nav" aria-label="Support navigation" hidden>
+        <button id="new-chat" class="primary" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>New chat
+        </button>
+        <button id="nav-toggle" type="button" aria-label="Support options" aria-controls="support-options" aria-expanded="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+        <div id="support-options">
+          <button id="show-tickets" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#ticket"/></svg>My tickets
+          </button>
+          <button id="logout" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></svg>Sign out
+          </button>
+        </div>
+      </nav>
     </div>
   </header>
-  <main class="workspace">
-    <section id="login-view" class="panel login-panel" aria-labelledby="login-title">
-      <h1 id="login-title">Sign in to support</h1>
-      <form id="login-form">
-        <div class="field">
-          <label for="customer-id">Customer ID</label>
-          <input id="customer-id" type="text" autocomplete="username" autocapitalize="characters" required>
-        </div>
-        <div class="field">
-          <label for="last-four">Last four phone digits</label>
-          <input id="last-four" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
-            aria-describedby="digits-hint" required>
-          <small id="digits-hint">Use the phone number on your account.</small>
-        </div>
-        <p id="login-error" class="error" role="alert" hidden></p>
-        <button class="primary" type="submit">Sign in</button>
-      </form>
-    </section>
-    <section id="support-view" class="panel support-panel" aria-label="QuickBasket support" hidden>
-      <header class="panel-header">
-        <div>
-          <h1>Support chat</h1>
-          <p id="signed-in-name" class="muted"></p>
-        </div>
-        <div class="actions" aria-label="Support actions" role="group">
-          <button id="show-tickets" type="button">My tickets</button>
-          <button id="new-chat" type="button">New chat</button>
-          <button id="logout" type="button">Log out</button>
-        </div>
-      </header>
-      <section id="chat-view" aria-label="Conversation">
-        <div id="transcript" class="transcript" role="log" aria-label="Chat messages"></div>
-        <p id="typing" class="chat-notice muted" role="status" hidden>typing…</p>
-        <p id="chat-error" class="chat-notice error" role="alert" hidden></p>
-        <form id="chat-form" class="composer">
-          <label for="message">Message</label>
-          <textarea id="message" rows="2" maxlength="1000" required></textarea>
-          <div class="actions composer-actions">
-            <button id="handover" type="button">Talk to a person</button>
-            <button id="send" class="primary" type="submit">Send</button>
+  <main>
+    <section id="login-view" aria-labelledby="login-title">
+      <div class="login-intro">
+        <h2>How can we help?</h2>
+        <p>Track your orders, ask about refunds,<br>and get help with delivery.</p>
+        <img src="/basket.webp" width="1254" height="1254" alt="">
+      </div>
+      <div class="login-content">
+        <h1 id="login-title">Welcome back</h1>
+        <p>Sign in to chat with QuickBasket support.</p>
+        <form id="login-form">
+          <div class="field">
+            <label for="customer-id">Customer ID</label>
+            <div class="input-box">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#account"/></svg>
+              <input id="customer-id" type="text" autocomplete="username" autocapitalize="characters"
+                placeholder="e.g. C-101" aria-describedby="id-hint" required>
+            </div>
+            <small id="id-hint">You’ll find this in your order SMS.</small>
           </div>
+          <div class="field">
+            <label for="last-four">Last four phone digits</label>
+            <div class="input-box">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C10 21 3 14 3 5a2 2 0 0 1 2-2Z"/></svg>
+              <input id="last-four" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
+                placeholder="Enter 4 digits" required>
+            </div>
+          </div>
+          <p id="login-error" class="error" role="alert" hidden></p>
+          <button class="primary" type="submit">Sign in
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#arrow"/></svg>
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <section id="support-view" aria-label="QuickBasket support" hidden>
+      <section id="chat-view" aria-labelledby="chat-title">
+        <h1 id="chat-title" tabindex="-1" class="visually-hidden">Support chat</h1>
+        <div class="conversation">
+          <div id="chat-empty">
+            <img src="/basket.webp" width="1254" height="1254" alt="">
+            <h2>How can we help<span id="signed-in-name"></span>?</h2>
+            <p>Choose a question or write your own.</p>
+            <div class="topics">
+              <button type="button" data-question="Where is my latest order?">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M8 4.5l9 5"/></svg>
+                Track my order
+              </button>
+              <button type="button" data-question="What are your delivery times and fees?">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 17H2V5h12v12H7m7-9h4l4 5v4h-2m-6 0h2"/><circle cx="5" cy="17" r="2.3"/><circle cx="18" cy="17" r="2.3"/></svg>
+                Delivery &amp; fees
+              </button>
+              <button type="button" data-question="How do I request a refund?">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6m6-1h-4a1.5 1.5 0 0 0 0 3h2a1.5 1.5 0 0 1 0 3H9m3-8v2m0 6v2"/></svg>
+                Refund help
+              </button>
+            </div>
+          </div>
+          <div id="transcript" role="log" aria-label="Chat messages" tabindex="0"></div>
+        </div>
+        <p id="typing" role="status" hidden>
+          <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>Typing&hellip;</span>
+        </p>
+        <p id="chat-error" class="error" role="alert" hidden></p>
+        <form id="chat-form">
+          <label class="visually-hidden" for="message">Message</label>
+          <div class="composer-row">
+            <input id="message" type="text" maxlength="1000" placeholder="Type a message…"
+              enterkeyhint="send" autocomplete="off" required>
+            <button id="send" class="primary" type="submit" disabled>Send
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></svg>
+            </button>
+          </div>
+          <button id="handover" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#headset"/></svg>Talk to a person
+          </button>
         </form>
       </section>
-      <section id="tickets-view" class="tickets-view" aria-labelledby="tickets-title" hidden>
-        <div class="tickets-heading">
-          <h2 id="tickets-title" tabindex="-1">My tickets</h2>
-          <button id="show-chat" type="button">Back to chat</button>
+      <section id="tickets-view" aria-labelledby="tickets-title" hidden>
+        <header class="tickets-heading">
+          <h1 id="tickets-title" tabindex="-1">My tickets</h1>
+          <button id="show-chat" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#arrow"/></svg>Back to chat
+          </button>
+        </header>
+        <div class="tickets-content">
+          <p id="tickets-status" role="status" hidden></p>
+          <p id="tickets-error" class="error" role="alert" hidden></p>
+          <ul id="ticket-list" aria-label="Your tickets"></ul>
         </div>
-        <p id="tickets-status" class="muted" role="status" hidden></p>
-        <p id="tickets-error" class="error" role="alert" hidden></p>
-        <ul id="ticket-list" class="ticket-list" aria-label="Your tickets"></ul>
       </section>
     </section>
   </main>
