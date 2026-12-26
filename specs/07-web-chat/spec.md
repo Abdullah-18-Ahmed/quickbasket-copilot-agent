@@ -1,7 +1,7 @@
 # Spec: Customer web chat
 
 - Feature: 07 Customer web chat
-- Status: Done
+- Status: Done~
 
 > A spec says WHAT and WHY.
 
@@ -9,7 +9,7 @@
 
 Let QuickBasket customers sign in, ask questions, and follow support tickets from the website. The chat should work on a phone and use the existing QuickBasket backend.
 
-## 2. User stories
+## 2. User stories~
 
 - As a customer, I want to sign in with my customer ID and the last four digits of my phone number.
 - As a customer, I want to chat on my phone and see where each answer came from.
