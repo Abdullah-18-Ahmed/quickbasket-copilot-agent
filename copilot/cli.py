@@ -11,11 +11,14 @@ from typing import Any, Callable
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_embeddings, get_model, get_vector_client, store_today, ticket_db_path
+from copilot.config import (
+    get_embeddings, get_model, get_vector_client, hosted_database_url, store_today, ticket_db_path,
+)
 from copilot.knowledge import build_index
 from copilot.logs import log_event, summarize_logs
-from copilot.store import Store
-from copilot.tickets import TicketDesk, approve_refund_ticket, reject_refund_ticket
+from copilot.postgres import PostgresRecords
+from copilot.store import PostgresStore, Store
+from copilot.tickets import PostgresTicketDesk, TicketDesk, approve_refund_ticket, reject_refund_ticket
 from copilot.triage import triage_message
 
 
@@ -307,7 +310,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _run_staff(args: argparse.Namespace) -> int:
     path = ticket_db_path()
-    desk = TicketDesk(path)
+    dsn = hosted_database_url()
+    postgres = PostgresRecords(dsn) if dsn is not None else None
+    desk = PostgresTicketDesk(postgres) if postgres is not None else TicketDesk(path)
     if args.staff_command == "tickets":
         for ticket in desk.open_tickets():
             print(f"{ticket['ticket_id']}  {ticket['priority']}  {ticket['status']}  {ticket['summary']}")
@@ -329,7 +334,8 @@ def _run_staff(args: argparse.Namespace) -> int:
     else:
         status = "resolved"
         if args.staff_command == "approve":
-            result = approve_refund_ticket(desk, Store(db_path=path), args.ticket_id)
+            store = PostgresStore(postgres) if postgres is not None else Store(db_path=path)
+            result = approve_refund_ticket(desk, store, args.ticket_id)
         else:
             result = reject_refund_ticket(desk, args.ticket_id, args.reason)
     if not result["ok"]:

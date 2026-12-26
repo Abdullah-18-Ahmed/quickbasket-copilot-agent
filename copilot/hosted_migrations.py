@@ -7,16 +7,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from psycopg import Connection, Error, connect
+from psycopg import Connection, Error, connect, sql
 
 from copilot.config import postgres_migration_url
 
 
-def apply_schema(connection: Connection[Any]) -> None:
+def apply_schema(connection: Connection[Any], *, schema: str = "quickbasket") -> None:
     migration = Path(__file__).with_name("sql") / "001_hosted.sql"
+    schema_name = sql.Identifier(schema)
     with connection.transaction():
         # Serialize initialization when two operators start the migration together.
         connection.execute("SELECT pg_advisory_xact_lock(81731, 1)")
+        connection.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(schema_name))
+        connection.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(schema_name))
+        connection.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(schema_name))
         connection.execute(migration.read_text(encoding="utf-8"), prepare=False)
 
 

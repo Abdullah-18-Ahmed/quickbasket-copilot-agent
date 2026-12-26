@@ -12,6 +12,7 @@ from threading import Lock
 from typing import Any
 
 from copilot.config import store_today
+from copilot.postgres import PostgresRecords, PostgresTransaction
 from copilot.safety import mask_pii
 
 
@@ -55,8 +56,9 @@ class Store:
         self._ticket_lock = Lock()
         self._database_path: Path | None = None
         self._database: sqlite3.Connection | None = None
+        self._postgres: PostgresRecords | None = None
         self._database_lock = Lock()
-        self._refund_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
+        self._refund_connection: ContextVar[sqlite3.Connection | PostgresTransaction | None] = ContextVar(
             "refund_connection", default=None
         )
         if db_path is not None:
@@ -79,7 +81,9 @@ class Store:
             """)
 
     @contextmanager
-    def _using_refund_connection(self, connection: sqlite3.Connection) -> Iterator[None]:
+    def _using_refund_connection(
+        self, connection: sqlite3.Connection | PostgresTransaction,
+    ) -> Iterator[None]:
         """Join the transaction that will also resolve a customer refund ticket."""
         token = self._refund_connection.set(connection)
         try:
@@ -269,10 +273,13 @@ class Store:
         }
 
     def _was_refunded(self, order_id: str, sku: str) -> bool:
-        sql = "SELECT 1 FROM refunds WHERE order_id = ? AND sku = ?"
+        sql = "SELECT 1 FROM refunds WHERE order_id = ? AND upper(sku) = upper(?)"
         connection = self._refund_connection.get()
         if connection is not None:
             return connection.execute(sql, (order_id, sku)).fetchone() is not None
+        if self._postgres is not None:
+            with self._postgres.transaction() as db:
+                return db.execute(sql, (order_id, sku)).fetchone() is not None
         if self._database is not None:
             with self._database_lock:
                 return self._database.execute(sql, (order_id, sku)).fetchone() is not None
@@ -286,7 +293,13 @@ class Store:
     ) -> dict[str, Any]:
         connection = self._refund_connection.get()
         if connection is not None:
+            if isinstance(connection, PostgresTransaction):
+                connection.lock_counter("refund")
             return self._issue_refund(order_id, sku, reason)
+        if self._postgres is not None:
+            with self._postgres.transaction() as db, self._using_refund_connection(db):
+                db.lock_counter("refund")
+                return self._issue_refund(order_id, sku, reason)
         if self._database is not None:
             with self._database_lock, self._database, self._using_refund_connection(self._database):
                 self._database.execute("BEGIN IMMEDIATE")
@@ -313,7 +326,14 @@ class Store:
             return {"ok": False, "error": "Item is not in this order."}
         values = (order["order_id"], item["sku"], _normalize_reason(reason), check["amount"])
         connection = self._refund_connection.get()
-        if connection is not None:
+        if isinstance(connection, PostgresTransaction):
+            number = connection.next_id("refund")
+            connection.execute(
+                "INSERT INTO refunds (id, order_id, sku, reason, amount) VALUES (?, ?, ?, ?, ?)",
+                (number, *values),
+            )
+            refund_id = f"RF-{number:04d}"
+        elif connection is not None:
             cursor = connection.execute(
                 "INSERT INTO refunds (order_id, sku, reason, amount) VALUES (?, ?, ?, ?)", values
             )
@@ -325,17 +345,20 @@ class Store:
         return {"ok": True, "refund_id": refund_id, "amount": check["amount"]}
 
     def list_refunds(self) -> list[dict[str, Any]]:
-        if self._database is not None:
+        query = "SELECT id, order_id, sku, reason, amount FROM refunds ORDER BY id"
+        if self._postgres is not None:
+            with self._postgres.transaction() as db:
+                rows = db.execute(query).fetchall()
+        elif self._database is not None:
             with self._database_lock:
-                rows = self._database.execute(
-                    "SELECT id, order_id, sku, reason, amount FROM refunds ORDER BY id"
-                ).fetchall()
-            return [
-                {"refund_id": f"RF-{number:04d}", "order_id": order_id,
-                 "sku": sku, "reason": reason, "amount": amount}
-                for number, order_id, sku, reason, amount in rows
-            ]
-        return [dict(refund) for refund in self._refunds]
+                rows = self._database.execute(query).fetchall()
+        else:
+            return [dict(refund) for refund in self._refunds]
+        return [
+            {"refund_id": f"RF-{number:04d}", "order_id": order_id,
+             "sku": sku, "reason": reason, "amount": amount}
+            for number, order_id, sku, reason, amount in rows
+        ]
 
     def create_ticket(
         self,
@@ -371,6 +394,15 @@ class Store:
             ):
                 return {"ok": False, "error": "Order not found."}
         with self._ticket_lock:
+            if self._postgres is not None:
+                with self._postgres.transaction() as db:
+                    number = db.next_id("staff_ticket")
+                    db.execute(
+                        """INSERT INTO staff_tickets (id, summary, category, priority, order_id)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (number, mask_pii(summary), category, priority, normalized_order_id),
+                    )
+                    return {"ok": True, "ticket_id": f"T-{number:04d}"}
             if self._database is not None:
                 with self._database_lock, self._database:
                     cursor = self._database.execute(
@@ -392,15 +424,26 @@ class Store:
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
-        if self._database is not None:
+        query = "SELECT id, summary, category, priority, order_id FROM staff_tickets ORDER BY id"
+        if self._postgres is not None:
+            with self._postgres.transaction() as db:
+                rows = db.execute(query).fetchall()
+        elif self._database is not None:
             with self._database_lock:
-                rows = self._database.execute(
-                    "SELECT id, summary, category, priority, order_id FROM staff_tickets ORDER BY id"
-                ).fetchall()
-            return [
-                {"ticket_id": f"T-{number:04d}", "summary": summary, "category": category,
-                 "priority": priority, "order_id": order_id}
-                for number, summary, category, priority, order_id in rows
-            ]
-        with self._ticket_lock:
-            return [dict(ticket) for ticket in self._tickets]
+                rows = self._database.execute(query).fetchall()
+        else:
+            with self._ticket_lock:
+                return [dict(ticket) for ticket in self._tickets]
+        return [
+            {"ticket_id": f"T-{number:04d}", "summary": summary, "category": category,
+             "priority": priority, "order_id": order_id}
+            for number, summary, category, priority, order_id in rows
+        ]
+
+
+class PostgresStore(Store):
+    def __init__(
+        self, postgres: PostgresRecords, data_dir: str | Path = "data", today: str | None = None,
+    ) -> None:
+        super().__init__(data_dir, today)
+        self._postgres = postgres

@@ -1,16 +1,13 @@
-CREATE SCHEMA IF NOT EXISTS quickbasket;
-REVOKE ALL ON SCHEMA quickbasket FROM PUBLIC;
-
-CREATE TABLE IF NOT EXISTS quickbasket.record_counters (
+CREATE TABLE IF NOT EXISTS record_counters (
     kind text PRIMARY KEY CHECK (kind IN ('refund', 'customer_ticket', 'staff_ticket')),
     last_id bigint NOT NULL DEFAULT 0 CHECK (last_id >= 0)
 );
 
-INSERT INTO quickbasket.record_counters (kind)
+INSERT INTO record_counters (kind)
 VALUES ('refund'), ('customer_ticket'), ('staff_ticket')
 ON CONFLICT (kind) DO NOTHING;
 
-CREATE TABLE IF NOT EXISTS quickbasket.refunds (
+CREATE TABLE IF NOT EXISTS refunds (
     id bigint PRIMARY KEY CHECK (id > 0),
     order_id text NOT NULL CHECK (order_id ~ '^QB-[0-9]{4}$'),
     sku text NOT NULL,
@@ -19,9 +16,9 @@ CREATE TABLE IF NOT EXISTS quickbasket.refunds (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS refunds_one_per_line
-    ON quickbasket.refunds (order_id, upper(sku));
+    ON refunds (order_id, upper(sku));
 
-CREATE TABLE IF NOT EXISTS quickbasket.staff_tickets (
+CREATE TABLE IF NOT EXISTS staff_tickets (
     id bigint PRIMARY KEY CHECK (id > 0),
     summary text NOT NULL,
     category text NOT NULL,
@@ -29,7 +26,7 @@ CREATE TABLE IF NOT EXISTS quickbasket.staff_tickets (
     order_id text
 );
 
-CREATE TABLE IF NOT EXISTS quickbasket.customer_tickets (
+CREATE TABLE IF NOT EXISTS customer_tickets (
     id bigint PRIMARY KEY CHECK (id > 0),
     customer_id text NOT NULL,
     order_id text,
@@ -51,33 +48,33 @@ CREATE TABLE IF NOT EXISTS quickbasket.customer_tickets (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS customer_active_order
-    ON quickbasket.customer_tickets (customer_id, order_id)
+    ON customer_tickets (customer_id, order_id)
     WHERE order_id IS NOT NULL AND status IN ('open', 'in_progress', 'waiting_on_customer');
 
 CREATE UNIQUE INDEX IF NOT EXISTS customer_active_reason
-    ON quickbasket.customer_tickets (customer_id, reason)
+    ON customer_tickets (customer_id, reason)
     WHERE order_id IS NULL AND status IN ('open', 'in_progress', 'waiting_on_customer');
 
 CREATE INDEX IF NOT EXISTS customer_ticket_history
-    ON quickbasket.customer_tickets (customer_id, id);
+    ON customer_tickets (customer_id, id);
 
-CREATE TABLE IF NOT EXISTS quickbasket.customer_sessions (
+CREATE TABLE IF NOT EXISTS customer_sessions (
     token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
     customer_id text NOT NULL,
     expires_at timestamptz NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS customer_session_expiration
-    ON quickbasket.customer_sessions (expires_at);
+    ON customer_sessions (expires_at);
 
-CREATE TABLE IF NOT EXISTS quickbasket.customer_limits (
+CREATE TABLE IF NOT EXISTS customer_limits (
     customer_id text PRIMARY KEY,
     message_times timestamptz[] NOT NULL DEFAULT '{}',
     failed_login_times timestamptz[] NOT NULL DEFAULT '{}',
     locked_until timestamptz
 );
 
-CREATE TABLE IF NOT EXISTS quickbasket.chat_leases (
+CREATE TABLE IF NOT EXISTS chat_leases (
     customer_id text NOT NULL,
     chat_id text NOT NULL,
     holder uuid NOT NULL,
@@ -85,7 +82,7 @@ CREATE TABLE IF NOT EXISTS quickbasket.chat_leases (
     PRIMARY KEY (customer_id, chat_id)
 );
 
-CREATE TABLE IF NOT EXISTS quickbasket.audit_events (
+CREATE TABLE IF NOT EXISTS audit_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     record jsonb NOT NULL CHECK (jsonb_typeof(record) = 'object')

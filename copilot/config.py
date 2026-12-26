@@ -29,6 +29,19 @@ def postgres_migration_url() -> str:
     return url
 
 
+def hosted_database_url() -> str | None:
+    """Select hosted storage explicitly, independently of local migration settings."""
+    storage = os.getenv("QUICKBASKET_STORAGE", "sqlite").strip().lower()
+    if storage == "sqlite":
+        return None
+    if storage != "postgres":
+        raise RuntimeError("QUICKBASKET_STORAGE must be sqlite or postgres.")
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("Set DATABASE_URL for hosted Postgres storage.")
+    return url
+
+
 def store_today() -> str:
     """Return the store's current date as text, like "2026-12-21"."""
     today = os.getenv("STORE_TODAY")

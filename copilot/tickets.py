@@ -6,10 +6,14 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from psycopg.errors import UniqueViolation
+
+from copilot.postgres import PostgresRecords, PostgresTransaction
 from copilot.safety import mask_pii
 from copilot.store import Store, normalize_order_id
 from copilot.triage import LEGAL_WORDS, SAFETY_WORDS, _matches_any
@@ -40,6 +44,13 @@ _HUMAN_PHRASES = (
 )
 _ACTIVE = "status IN ('open', 'in_progress', 'waiting_on_customer')"
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+_TICKET_FIELDS = (
+    "id", "customer_id", "order_id", "category", "priority", "status", "reason",
+    "summary", "chat_summary", "created_at", "updated_at", "staff_reply", "internal_note",
+    "sku", "amount", "refund_reason",
+)
+_TICKET_COLUMNS = ", ".join(_TICKET_FIELDS)
+_RecordConnection = sqlite3.Connection | PostgresTransaction
 
 
 def detect_handover(text: str) -> str | None:
@@ -59,9 +70,16 @@ def _id(ticket_id: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def _ticket(row: sqlite3.Row) -> dict[str, Any]:
-    result = dict(row)
+def _timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _ticket(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+    result = dict(zip(_TICKET_FIELDS, row, strict=True))
     result["ticket_id"] = f"T-{result.pop('id'):04d}"
+    for name in ("created_at", "updated_at"):
+        if isinstance(result[name], datetime):
+            result[name] = _timestamp(result[name])
     refund = {key: result.pop(key) for key in ("sku", "amount", "refund_reason")}
     if refund["sku"] is not None:
         result["refund"] = refund
@@ -70,6 +88,7 @@ def _ticket(row: sqlite3.Row) -> dict[str, Any]:
 
 class TicketDesk:
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self._postgres: PostgresRecords | None = None
         self._database_path = None if str(db_path) == ":memory:" else Path(db_path).resolve()
         if self._database_path is not None:
             self._database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +118,21 @@ class TicketDesk:
         """)
 
     @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
+    def _read(self) -> Iterator[_RecordConnection]:
+        if self._postgres is not None:
+            with self._postgres.transaction() as db:
+                yield db
+            return
+        with self._lock:
+            yield self._connection
+
+    @contextmanager
+    def _write(self) -> Iterator[_RecordConnection]:
+        if self._postgres is not None:
+            with self._postgres.transaction() as db:
+                db.lock_counter("customer_ticket")
+                yield db
+            return
         with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
             yield self._connection
@@ -132,11 +165,16 @@ class TicketDesk:
         priority = max((REASONS[reason], priority or "low"), key=_PRIORITIES.index)
         summary = mask_pii(summary.strip())[:200]
         with self._write() as db:
+            if order_id is None:
+                match = "order_id IS NULL AND reason = ?"
+                args = (customer_id, reason)
+            else:
+                match = "order_id = ?"
+                args = (customer_id, order_id)
             existing = db.execute(
                 f"""SELECT id, status, sku, priority FROM customer_tickets
-                    WHERE customer_id = ? AND {_ACTIVE}
-                    AND (order_id = ? OR (? IS NULL AND order_id IS NULL AND reason = ?))""",
-                (customer_id, order_id, order_id, reason),
+                    WHERE customer_id = ? AND {_ACTIVE} AND {match}""",
+                args,
             ).fetchone()
             if existing is not None:
                 number, status, pending_sku, old_priority = existing
@@ -153,25 +191,35 @@ class TicketDesk:
                         (reason, category, sku, amount, refund_reason, number),
                     )
                 return {"ok": True, "ticket_id": f"T-{number:04d}", "status": status, "existing": True}
-            cursor = db.execute(
-                """INSERT INTO customer_tickets
-                   (customer_id, order_id, category, priority, reason, summary, chat_summary,
-                    sku, amount, refund_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (customer_id, order_id, category, priority, reason, summary,
-                 mask_pii(chat_summary)[:500], sku, amount, refund_reason),
+            columns = "customer_id, order_id, category, priority, reason, summary, chat_summary, sku, amount, refund_reason"
+            values = (
+                customer_id, order_id, category, priority, reason, summary,
+                mask_pii(chat_summary)[:500], sku, amount, refund_reason,
             )
-            return {"ok": True, "ticket_id": f"T-{cursor.lastrowid:04d}", "status": "open", "existing": False}
+            if isinstance(db, PostgresTransaction):
+                number = db.next_id("customer_ticket")
+                columns = "id, " + columns
+                values = (number, *values)
+            markers = ", ".join("?" for _ in values)
+            cursor = db.execute(f"INSERT INTO customer_tickets ({columns}) VALUES ({markers})", values)
+            if isinstance(cursor, sqlite3.Cursor):
+                number = cursor.lastrowid
+            return {"ok": True, "ticket_id": f"T-{number:04d}", "status": "open", "existing": False}
 
     def get(self, ticket_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._connection.execute(
-                "SELECT * FROM customer_tickets WHERE id = ?", (_id(ticket_id),)
-            ).fetchone()
+        with self._read() as db:
+            return self._get(db, ticket_id)
+
+    @staticmethod
+    def _get(db: _RecordConnection, ticket_id: str) -> dict[str, Any] | None:
+        row = db.execute(
+            f"SELECT {_TICKET_COLUMNS} FROM customer_tickets WHERE id = ?", (_id(ticket_id),)
+        ).fetchone()
         return _ticket(row) if row is not None else None
 
     def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._connection.execute(
+        with self._read() as db:
+            rows = db.execute(
                 """SELECT id, status, summary, order_id, staff_reply
                    FROM customer_tickets WHERE customer_id = ? ORDER BY id""",
                 (customer_id,),
@@ -181,50 +229,51 @@ class TicketDesk:
                 for number, status, summary, order_id, reply in rows]
 
     def open_tickets(self) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._connection.execute(
-                f"""SELECT * FROM customer_tickets WHERE {_ACTIVE}
+        with self._read() as db:
+            rows = db.execute(
+                f"""SELECT {_TICKET_COLUMNS} FROM customer_tickets WHERE {_ACTIVE}
                     ORDER BY (priority = 'urgent') DESC, created_at, id"""
             ).fetchall()
         return [_ticket(row) for row in rows]
 
     def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
-        with self._write() as db:
-            ticket = self.get(ticket_id)
-            if ticket is None:
-                return _error("Ticket not found.")
-            if status not in MOVES[ticket["status"]]:
-                return _error("That status change is not allowed.")
-            try:
+        try:
+            with self._write() as db:
+                ticket = self._get(db, ticket_id)
+                if ticket is None:
+                    return _error("Ticket not found.")
+                if status not in MOVES[ticket["status"]]:
+                    return _error("That status change is not allowed.")
                 db.execute(
-                    f"UPDATE customer_tickets SET status = ?, updated_at = {_NOW} WHERE id = ?",
-                    (status, _id(ticket_id)),
+                    "UPDATE customer_tickets SET status = ?, updated_at = ? WHERE id = ?",
+                    (status, _timestamp(datetime.now(UTC)), _id(ticket_id)),
                 )
-            except sqlite3.IntegrityError:
-                return _error("An active ticket already exists for this customer and order or reason.")
+        except (sqlite3.IntegrityError, UniqueViolation):
+            return _error("An active ticket already exists for this customer and order or reason.")
         return {"ok": True}
 
     def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
         with self._write() as db:
-            ticket = self.get(ticket_id)
+            ticket = self._get(db, ticket_id)
             if ticket is None:
                 return _error("Ticket not found.")
             if ticket["status"] not in ("open", "in_progress", "waiting_on_customer"):
                 return _error("Reopen the ticket before replying.")
             db.execute(
-                f"""UPDATE customer_tickets SET staff_reply = ?, status = 'waiting_on_customer',
-                    updated_at = {_NOW} WHERE id = ?""",
-                (mask_pii(text), _id(ticket_id)),
+                """UPDATE customer_tickets SET staff_reply = ?, status = 'waiting_on_customer',
+                    updated_at = ? WHERE id = ?""",
+                (mask_pii(text), _timestamp(datetime.now(UTC)), _id(ticket_id)),
             )
         return {"ok": True}
 
     @staticmethod
-    def _append_note(db: sqlite3.Connection, number: int | None, text: str) -> None:
+    def _append_note(db: _RecordConnection, number: int | None, text: str) -> None:
+        masked = mask_pii(text)
         db.execute(
-            f"""UPDATE customer_tickets
-                SET internal_note = CASE WHEN internal_note = '' THEN ? ELSE internal_note || char(10) || ? END,
-                    updated_at = {_NOW} WHERE id = ?""",
-            (mask_pii(text), mask_pii(text), number),
+            """UPDATE customer_tickets
+                SET internal_note = CASE WHEN internal_note = '' THEN ? ELSE internal_note || ? || ? END,
+                    updated_at = ? WHERE id = ?""",
+            (masked, "\n", masked, _timestamp(datetime.now(UTC)), number),
         )
 
     def add_note(self, ticket_id: str, text: str) -> None:
@@ -232,20 +281,28 @@ class TicketDesk:
             self._append_note(db, _id(ticket_id), text)
 
 
+class PostgresTicketDesk(TicketDesk):
+    def __init__(self, postgres: PostgresRecords) -> None:
+        self._postgres = postgres
+        self._database_path = None
+
+
 def approve_refund_ticket(desk: TicketDesk, store: Store, ticket_id: str) -> dict[str, Any]:
+    if desk._postgres != store._postgres:
+        return _error("The ticket and refund stores must share the same Postgres database.")
     with desk._write() as db:
-        ticket = desk.get(ticket_id)
+        ticket = desk._get(db, ticket_id)
         if not ticket or "refund" not in ticket or "resolved" not in MOVES[ticket["status"]]:
             return _error("No pending refund on this ticket.")
         refund = ticket["refund"]
         shared_file = desk._database_path is not None and desk._database_path == store._database_path
-        with store._using_refund_connection(db) if shared_file else nullcontext():
+        with store._using_refund_connection(db) if shared_file or desk._postgres is not None else nullcontext():
             paid = store.issue_refund(ticket["order_id"], refund["sku"], refund["refund_reason"])
         if not paid["ok"]:
             return paid
         db.execute(
-            f"UPDATE customer_tickets SET status = 'resolved', updated_at = {_NOW} WHERE id = ?",
-            (_id(ticket_id),),
+            "UPDATE customer_tickets SET status = 'resolved', updated_at = ? WHERE id = ?",
+            (_timestamp(datetime.now(UTC)), _id(ticket_id)),
         )
         return paid
 
@@ -254,12 +311,12 @@ def reject_refund_ticket(desk: TicketDesk, ticket_id: str, reason: str) -> dict[
     if not reason.strip():
         return _error("A rejection reason is required.")
     with desk._write() as db:
-        ticket = desk.get(ticket_id)
+        ticket = desk._get(db, ticket_id)
         if not ticket or "refund" not in ticket or "resolved" not in MOVES[ticket["status"]]:
             return _error("No pending refund on this ticket.")
         db.execute(
-            f"""UPDATE customer_tickets SET status = 'resolved', staff_reply = ?,
-                updated_at = {_NOW} WHERE id = ?""",
-            (mask_pii(reason), _id(ticket_id)),
+            """UPDATE customer_tickets SET status = 'resolved', staff_reply = ?,
+                updated_at = ? WHERE id = ?""",
+            (mask_pii(reason), _timestamp(datetime.now(UTC)), _id(ticket_id)),
         )
     return {"ok": True}

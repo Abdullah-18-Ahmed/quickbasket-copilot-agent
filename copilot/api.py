@@ -37,9 +37,10 @@ from copilot.customer_agent import (
 )
 from copilot.knowledge import HelpSearch
 from copilot.logs import log_event, summarize_logs
+from copilot.postgres import PostgresRecords
 from copilot.safety import check_input, mask_pii
-from copilot.store import Store
-from copilot.tickets import TicketDesk, detect_handover
+from copilot.store import PostgresStore, Store
+from copilot.tickets import PostgresTicketDesk, TicketDesk, detect_handover
 
 
 class ThreadRequest(BaseModel):
@@ -504,9 +505,15 @@ def create_app(
 ) -> FastAPI:
     """Build the authenticated customer service with isolated app state."""
     model = config.get_model() if model is None else model
-    path = config.ticket_db_path()
-    store = Store(db_path=path) if store is None else store
-    desk = TicketDesk(path) if desk is None else desk
+    dsn = config.hosted_database_url() if store is None or desk is None else None
+    if dsn is not None:
+        postgres = PostgresRecords(dsn)
+        store = PostgresStore(postgres) if store is None else store
+        desk = PostgresTicketDesk(postgres) if desk is None else desk
+    else:
+        path = config.ticket_db_path()
+        store = Store(db_path=path) if store is None else store
+        desk = TicketDesk(path) if desk is None else desk
     customers = load_customers() if customers is None else customers
     handover = _CustomerHandover(model, desk, customers, log_path)
     if frontend_origin is None:
