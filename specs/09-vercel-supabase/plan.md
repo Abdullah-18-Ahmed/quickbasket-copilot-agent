@@ -34,6 +34,8 @@ Use a dedicated `quickbasket` Postgres schema. Initialize it with `DIRECT_DATABA
 3. Vercel uses `main` for the initial GitHub import by default. In the project, choose **Deployments → Create Deployment** and enter `feature/vercel-supabase` to deploy the prepared branch. For automatic production deployments from this branch, select it under **Settings → Environments → Production → Branch Tracking**.
 4. Open `/` and `/api/health` on the deployment URL. Sign in with a demo account, ask “How much is delivery?” and check that a delivery source appears. Open **My tickets** as the customer whose ticket was imported to verify it appears with its original status.
 
+If Vercel reports that it cannot find the FastAPI entry point, check the build log's branch and commit. Use **Create Deployment** with the latest `feature/vercel-supabase` commit and set **Root Directory** to the repository root. The branch declares `app:app` in `pyproject.toml`, which points to the customer app exported by `app.py`.
+
 For staff work, keep `DATABASE_URL` in your local `.env`, set `$env:QUICKBASKET_STORAGE = 'postgres'` in PowerShell, then run `uv run python -m copilot.cli staff tickets`. The same CLI supports replies and refund approvals. The Vercel app serves the customer routes.
 
 - [FastAPI on Vercel](https://vercel.com/docs/frameworks/backend/fastapi)
