@@ -36,6 +36,10 @@ Open [the staff interface](http://127.0.0.1:8000). The app is intended for trust
 
 If an approval response is lost, open Refunds and Activity and refresh before taking further action.
 
+## Deploy the customer chat to Vercel
+
+FastAPI serves the customer page and `/api` from one Vercel project. Supabase stores tickets, refunds, sessions, chat state, and audit events. Qdrant Cloud serves the help center. See [the deployment steps and environment variables](specs/09-vercel-supabase/plan.md#deploy-from-github).
+
 ## How to run the tests
 
 Tests use the scripted model and temporary audit logs. They run without a model API key. Browser tests use the installed Microsoft Edge on Windows. On other platforms, install Playwright Chromium once with `uv run playwright install chromium`.

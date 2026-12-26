@@ -42,6 +42,15 @@ def hosted_database_url() -> str | None:
     return url
 
 
+def require_hosted_services() -> None:
+    """Prevent the deployed app from falling back to local storage."""
+    if hosted_database_url() is None:
+        raise RuntimeError("Set QUICKBASKET_STORAGE=postgres for the Vercel application.")
+    for name in ("QDRANT_URL", "QDRANT_API_KEY"):
+        if not os.getenv(name, "").strip():
+            raise RuntimeError(f"Set {name} for the Vercel application.")
+
+
 def sensitive_settings() -> tuple[str, ...]:
     names = (
         "OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "QDRANT_API_KEY",

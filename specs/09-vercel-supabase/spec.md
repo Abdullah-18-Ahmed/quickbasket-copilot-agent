@@ -1,6 +1,6 @@
 # Spec: Vercel deployment with Supabase
 
-- Status: In progress
+- Status: Ready for Vercel deployment
 
 The customer website and FastAPI should run from one Vercel project. Hosted instances share Supabase Postgres for tickets, refunds, login sessions, chat history, customer limits, and masked audit events. The help center uses the existing Qdrant Cloud collection.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import runpy
 import sqlite3
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,22 @@ def test_hosted_records_require_explicit_storage_selection(monkeypatch: pytest.M
     monkeypatch.delenv("DATABASE_URL")
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         config.hosted_database_url()
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("QUICKBASKET_STORAGE", "sqlite"), ("DATABASE_URL", ""),
+    ("QDRANT_URL", ""), ("QDRANT_API_KEY", ""),
+])
+def test_vercel_entrypoint_requires_hosted_services(
+    monkeypatch: pytest.MonkeyPatch, setting: str, value: str,
+) -> None:
+    monkeypatch.setenv("QUICKBASKET_STORAGE", "postgres")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/quickbasket")
+    monkeypatch.setenv("QDRANT_URL", "https://example.invalid")
+    monkeypatch.setenv("QDRANT_API_KEY", "fake-qdrant-key")
+    monkeypatch.setenv(setting, value)
+    with pytest.raises(RuntimeError, match=setting):
+        runpy.run_module("app")
 
 
 @pytest.fixture
