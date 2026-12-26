@@ -10,12 +10,12 @@ from typing import Any, Callable
 
 from langgraph.types import Command
 
-from copilot.agent import build_agent
+from copilot.agent import INTERNAL_REFERENCE, build_agent
 from copilot.config import (
-    get_embeddings, get_model, get_vector_client, hosted_database_url, store_today, ticket_db_path,
+    get_embeddings, get_model, get_vector_client, hosted_database_url, sensitive_settings, store_today, ticket_db_path,
 )
 from copilot.knowledge import build_index
-from copilot.logs import log_event, summarize_logs
+from copilot.logs import LogTarget, PostgresAuditLog, log_event, summarize_logs
 from copilot.postgres import PostgresRecords
 from copilot.store import PostgresStore, Store
 from copilot.tickets import PostgresTicketDesk, TicketDesk, approve_refund_ticket, reject_refund_ticket
@@ -33,7 +33,7 @@ def _positive_int(text: str) -> int:
     return value
 
 
-def _print_summary(path: Path) -> None:
+def _print_summary(path: LogTarget) -> None:
     summary = summarize_logs(path)
     print(f"Messages in: {summary['messages_in']}")
     print(f"Messages out: {summary['messages_out']}")
@@ -66,7 +66,14 @@ def _format_log_line(line: dict[str, Any]) -> str:
     return " ".join(part for part in parts if part)
 
 
-def _print_last_lines(path: Path, count: int) -> None:
+def _print_last_lines(path: Path | PostgresAuditLog, count: int) -> None:
+    if isinstance(path, PostgresAuditLog):
+        records = path.records(count)
+        if not records:
+            print("No log lines yet.")
+        for record in records:
+            print(_format_log_line(record))
+        return
     if not path.exists():
         print("No log lines yet.")
         return
@@ -342,14 +349,15 @@ def _run_staff(args: argparse.Namespace) -> int:
         print(result["error"])
         return 1
 
+    audit = _default_log_path() if postgres is None else PostgresAuditLog(postgres, sensitive_settings(), INTERNAL_REFERENCE)
     fields = {"customer_id": ticket["customer_id"], "thread_id": f"staff:{args.ticket_id}"}
     log_event(
-        _default_log_path(), "ticket_updated", ticket_id=args.ticket_id, status=status, **fields,
+        audit, "ticket_updated", ticket_id=args.ticket_id, status=status, **fields,
     )
     print(f"{args.ticket_id}: {status}")
     if args.staff_command == "approve":
         log_event(
-            _default_log_path(), "refund_paid", refund_id=result["refund_id"],
+            audit, "refund_paid", refund_id=result["refund_id"],
             amount=result["amount"], **fields,
         )
         print(f"{result['refund_id']}: Rs {result['amount']}")
@@ -374,8 +382,11 @@ def main(argv: list[str] | None = None) -> int:
         result = triage_message(args.message, get_model())
         print(json.dumps(result.model_dump(), ensure_ascii=False))
         return 0
-    path = _default_log_path()
     if args.command == "logs":
+        dsn = hosted_database_url()
+        path = _default_log_path() if dsn is None else PostgresAuditLog(
+            PostgresRecords(dsn), sensitive_settings(), INTERNAL_REFERENCE,
+        )
         if args.last is None:
             _print_summary(path)
         else:

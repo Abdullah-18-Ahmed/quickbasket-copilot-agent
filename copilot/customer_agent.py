@@ -40,7 +40,7 @@ from copilot.agent import (
     _tool_result_ok,
 )
 from copilot.knowledge import HelpSearch
-from copilot.logs import MAX_BLOCKED_TEXT_CHARS, log_event
+from copilot.logs import LogTarget, MAX_BLOCKED_TEXT_CHARS, PostgresAuditLog, log_event
 from copilot.safety import check_input, mask_pii
 from copilot.store import Store, normalize_order_id
 from copilot.tickets import REASONS
@@ -159,7 +159,7 @@ class _CustomerHandover:
     model: BaseChatModel
     desk: _CustomerDesk
     customers: dict[str, dict[str, Any]]
-    log_path: str | Path
+    log_path: LogTarget
 
     def create(
         self, customer_id: str, reason: str, message: str, *,
@@ -322,6 +322,8 @@ class _CustomerMiddleware(AgentMiddleware):
         self._log(customer_id, "message_in", text=text, chars=len(last.text))
         if reason is None:
             scoped = _mask_unverified_references(last.text, self._handover.customers, customer_id)
+            if isinstance(self._log_path, PostgresAuditLog):
+                scoped = self._log_path.redact_text(scoped)
             if scoped != last.text:
                 return {"messages": [last.model_copy(update={"content": scoped})]}
             return None
@@ -412,7 +414,7 @@ def build_customer_agent(
     search: HelpSearch,
     customers: dict[str, dict[str, Any]],
     checkpointer: BaseCheckpointSaver[Any] | None = None,
-    log_path: str | Path = "logs/copilot.jsonl",
+    log_path: LogTarget = "logs/copilot.jsonl",
 ) -> CompiledStateGraph:
     """Create a customer agent with its own history and customer-scoped tools."""
     instructions = (

@@ -4,9 +4,9 @@ import json
 import os
 import secrets
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Generator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -23,7 +23,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command, StateSnapshot
+from psycopg import Error as PostgresError
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, StrictStr, field_validator, model_validator
 
 from copilot import config
@@ -31,12 +34,14 @@ from copilot.agent import (
     GUARD_REPLY, INTERNAL_REFERENCE, TOOL_NAMES, ConversationGuards, _refund_requests_used,
     build_agent,
 )
+from copilot.checkpoints import MaskedCheckpointSerializer
 from copilot.customer_agent import (
     _CustomerDesk, _CustomerHandover, _SERVICE_REPLY, _public_tickets, _ticket_info,
     build_customer_agent, chat_once, check_login, load_customers,
 )
 from copilot.knowledge import HelpSearch
-from copilot.logs import log_event, summarize_logs
+from copilot.customer_state import ChatBusy, HostedCustomerState, MessageLimit
+from copilot.logs import LogTarget, PostgresAuditLog, log_event, summarize_logs
 from copilot.postgres import PostgresRecords
 from copilot.safety import check_input, mask_pii
 from copilot.store import PostgresStore, Store
@@ -506,8 +511,17 @@ def create_app(
     """Build the authenticated customer service with isolated app state."""
     model = config.get_model() if model is None else model
     dsn = config.hosted_database_url() if store is None or desk is None else None
+    pool = None
+    hosted_state = None
+    checkpointer = None
+    audit: LogTarget = log_path
     if dsn is not None:
         postgres = PostgresRecords(dsn)
+        pool = postgres.connection_pool()
+        postgres = replace(postgres, pool=pool)
+        hosted_state = HostedCustomerState(postgres)
+        audit = PostgresAuditLog(postgres, config.sensitive_settings(), INTERNAL_REFERENCE)
+        checkpointer = PostgresSaver(pool, serde=MaskedCheckpointSerializer(audit.redact_text))
         store = PostgresStore(postgres) if store is None else store
         desk = PostgresTicketDesk(postgres) if desk is None else desk
     else:
@@ -515,7 +529,7 @@ def create_app(
         store = Store(db_path=path) if store is None else store
         desk = TicketDesk(path) if desk is None else desk
     customers = load_customers() if customers is None else customers
-    handover = _CustomerHandover(model, desk, customers, log_path)
+    handover = _CustomerHandover(model, desk, customers, audit)
     if frontend_origin is None:
         frontend_origin = os.getenv("FRONTEND_ORIGIN", "")
     if max_messages is None:
@@ -529,7 +543,7 @@ def create_app(
         embeddings = config.get_embeddings()
         vector_client = config.get_vector_client()
         search = HelpSearch(vector_client, embeddings, collection=collection, min_score=min_score)
-    agent = build_customer_agent(model, store, desk, search, customers, log_path=log_path)
+    agent = build_customer_agent(model, store, desk, search, customers, checkpointer=checkpointer, log_path=audit)
     sessions: dict[str, str] = {}
     thread_locks: dict[tuple[str, str], Lock] = {}
     message_times: dict[str, deque[float]] = {}
@@ -539,9 +553,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if pool is not None:
+            pool.open()
         try:
             yield
         finally:
+            if pool is not None:
+                pool.close()
             if vector_client is not None:
                 vector_client.close()
 
@@ -556,17 +574,27 @@ def create_app(
     async def invalid_customer_request(request: Request, error: RequestValidationError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": "Invalid request body."})
 
+    @app.exception_handler(PostgresError)
+    @app.exception_handler(PoolTimeout)
+    async def customer_database_unavailable(request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": "Support is temporarily unavailable. Please try again."})
+
     def session(request: Request) -> tuple[str, str]:
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        with state_lock:
-            customer_id = sessions.get(token) if scheme.casefold() == "bearer" else None
+        customer_id = None
+        if scheme.casefold() == "bearer" and token:
+            if hosted_state is not None:
+                customer_id = hosted_state.owner(token)
+            else:
+                with state_lock:
+                    customer_id = sessions.get(token)
         if customer_id is None:
             raise HTTPException(401, "Please log in to continue.", headers={"WWW-Authenticate": "Bearer"})
         return customer_id, token
 
     def log_login(customer_id: str, ok: bool) -> None:
         log_event(
-            log_path, "login", level="INFO" if ok else "WARNING",
+            audit, "login", level="INFO" if ok else "WARNING",
             customer_id=customer_id, thread_id=f"{customer_id}:login", ok=ok,
         )
 
@@ -574,75 +602,118 @@ def create_app(
     def customer_health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/api/login")
-    def customer_login(body: _CustomerLoginRequest) -> dict[str, str]:
-        customer_id = body.customer_id
+    def login_status(customer_id: str, valid: bool, token: str) -> int:
+        if hosted_state is not None:
+            return hosted_state.login(customer_id, valid, token)
         with state_lock:
             now = monotonic()
             if locked_until.get(customer_id, 0) > now:
-                log_login(customer_id, False)
-                raise HTTPException(429, "Too many login attempts. Please try again in 10 minutes.")
+                return 429
             locked_until.pop(customer_id, None)
-            if not check_login(customers, customer_id, body.last4):
+            if not valid:
                 failures = _within_window(login_failures, customer_id, now)
                 failures.append(now)
                 if len(failures) >= 5:
                     locked_until[customer_id] = now + 600
                     login_failures.pop(customer_id)
-                log_login(customer_id, False)
-                raise HTTPException(401, "Wrong customer ID or digits.")
-            token = secrets.token_urlsafe(32)
+                return 401
             sessions[token] = customer_id
-        log_login(customer_id, True)
+        return 200
+
+    @app.post("/api/login")
+    def customer_login(body: _CustomerLoginRequest) -> dict[str, str]:
+        customer_id = body.customer_id
+        if hosted_state is not None and ("\x00" in customer_id or len(customer_id) > 200):
+            raise HTTPException(401, "Wrong customer ID or digits.")
+        token = secrets.token_urlsafe(32)
+        status = login_status(customer_id, check_login(customers, customer_id, body.last4), token)
+        log_login(customer_id, status == 200)
+        if status == 429:
+            raise HTTPException(429, "Too many login attempts. Please try again in 10 minutes.")
+        if status == 401:
+            raise HTTPException(401, "Wrong customer ID or digits.")
         return {"token": token, "customer_id": customer_id, "name": customers[customer_id]["name"]}
 
     @app.post("/api/logout")
     def customer_logout(request: Request) -> dict[str, bool]:
         _, token = session(request)
-        with state_lock:
-            sessions.pop(token, None)
+        if hosted_state is not None:
+            hosted_state.logout(token)
+        else:
+            with state_lock:
+                sessions.pop(token, None)
         return {"ok": True}
+
+    @contextmanager
+    def chat_slot(customer_id: str, chat_id: str) -> Iterator[None]:
+        if hosted_state is not None:
+            with hosted_state.chat(customer_id, chat_id, max_messages):
+                yield
+            return
+        with state_lock:
+            now = monotonic()
+            recent = _within_window(message_times, customer_id, now)
+            if len(recent) >= max_messages:
+                raise MessageLimit
+            recent.append(now)
+            thread_lock = thread_locks.setdefault((customer_id, chat_id), Lock())
+        with thread_lock:
+            yield
+
+    def run_customer_turn(customer_id: str, chat_id: str, message: str) -> dict[str, Any]:
+        thread_id = f"{customer_id}:{chat_id}"
+        fields = {"customer_id": customer_id, "thread_id": thread_id}
+        try:
+            with chat_slot(customer_id, chat_id):
+                return customer_turn(customer_id, chat_id, message, fields)
+        except MessageLimit:
+            log_event(audit, "rate_limited", level="WARNING", **fields)
+            raise HTTPException(429, "You’ve sent too many messages. Please try again later.") from None
+        except ChatBusy:
+            raise HTTPException(429, "This chat is still working. Please try again shortly.") from None
+
+    def customer_turn(
+        customer_id: str, chat_id: str, message: str, fields: dict[str, str],
+    ) -> dict[str, Any]:
+        ticket = None
+        try:
+            reason = detect_handover(message) if check_input(message) is None else None
+            if reason is not None:
+                summary = audit.redact_text(message) if isinstance(audit, PostgresAuditLog) else message
+                created = handover.create(customer_id, reason, summary, thread_id=fields["thread_id"])
+                if not created.get("ok"):
+                    raise RuntimeError("Customer handover did not create a ticket.")
+                ticket = _ticket_info(created)
+            turn = chat_once(agent, customer_id, chat_id, message)
+        except Exception:
+            log_event(audit, "error", level="ERROR", where="customer_chat", **fields)
+            log_event(audit, "message_out", text=_SERVICE_REPLY, **fields)
+            turn = {"reply": _SERVICE_REPLY, "sources": [], "ticket": None}
+        if turn["reply"] == GUARD_REPLY:
+            turn["sources"] = []
+            ticket = None
+        if ticket := ticket or turn["ticket"]:
+            turn["ticket"] = ticket
+            turn["reply"] = (
+                f"{turn['reply'].rstrip()}\n\nTicket {ticket['ticket_id']} ({ticket['status']}). "
+                "Our team replies within 24 hours."
+            )
+        if isinstance(audit, PostgresAuditLog):
+            turn["reply"] = audit.redact_text(turn["reply"])
+            turn["sources"] = [audit.redact_text(source) for source in turn["sources"]]
+        return turn
 
     @app.post("/api/chat")
     def customer_chat(body: _CustomerChatRequest, request: Request) -> dict[str, Any]:
         customer_id, token = session(request)
         if token in body.chat_id:
             raise HTTPException(422, "Invalid chat ID.")
-        thread_id = f"{customer_id}:{body.chat_id}"
-        fields = {"customer_id": customer_id, "thread_id": thread_id}
-        with state_lock:
-            now = monotonic()
-            recent = _within_window(message_times, customer_id, now)
-            if len(recent) >= max_messages:
-                log_event(log_path, "rate_limited", level="WARNING", **fields)
-                raise HTTPException(429, "You’ve sent too many messages. Please try again later.")
-            recent.append(now)
-            thread_lock = thread_locks.setdefault((customer_id, body.chat_id), Lock())
-        with thread_lock:
-            message = body.message.replace(token, "[SESSION_TOKEN]")
-            ticket = None
-            try:
-                reason = detect_handover(message) if check_input(message) is None else None
-                if reason is not None:
-                    created = handover.create(customer_id, reason, message, thread_id=thread_id)
-                    if not created.get("ok"):
-                        raise RuntimeError("Customer handover did not create a ticket.")
-                    ticket = _ticket_info(created)
-                turn = chat_once(agent, customer_id, body.chat_id, message)
-            except Exception:
-                log_event(log_path, "error", level="ERROR", where="customer_chat", **fields)
-                log_event(log_path, "message_out", text=_SERVICE_REPLY, **fields)
-                turn = {"reply": _SERVICE_REPLY, "sources": [], "ticket": None}
-            if turn["reply"] == GUARD_REPLY:
-                turn["sources"] = []
-                ticket = None
-            if ticket := ticket or turn["ticket"]:
-                turn["ticket"] = ticket
-                turn["reply"] = (
-                    f"{turn['reply'].rstrip()}\n\nTicket {ticket['ticket_id']} ({ticket['status']}). "
-                    "Our team replies within 24 hours."
-                )
-        return {"chat_id": body.chat_id, **turn}
+        if isinstance(audit, PostgresAuditLog) and (
+            len(body.chat_id.encode()) > 240 or audit.redact_text(body.chat_id) != body.chat_id
+        ):
+            raise HTTPException(422, "Invalid chat ID.")
+        message = body.message.replace(token, "[SESSION_TOKEN]")
+        return {"chat_id": body.chat_id, **run_customer_turn(customer_id, body.chat_id, message)}
 
     @app.get("/api/tickets")
     def customer_tickets(request: Request) -> dict[str, Any]:

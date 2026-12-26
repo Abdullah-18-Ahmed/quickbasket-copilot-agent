@@ -11,15 +11,18 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import HumanMessage
 from psycopg import connect, sql
 from psycopg.errors import RaiseException
 
 from copilot import api, cli, config
-from copilot.hosted_migrations import apply_schema
+from copilot.customer_state import HostedCustomerState
+from copilot.hosted_migrations import apply_checkpoint_schema, apply_schema
+from copilot.logs import PostgresAuditLog
 from copilot.postgres import PostgresRecords
 from copilot.store import PostgresStore
 from copilot.tickets import PostgresTicketDesk, approve_refund_ticket
-from tests.fakes import FakeChatModel
+from tests.fakes import FakeChatModel, last_tool_reply
 from tests.test_ticket_flows import TODAY, _chat, _login, _refund_call, _search, _triage
 
 
@@ -46,6 +49,7 @@ def postgres_records(monkeypatch: pytest.MonkeyPatch) -> Iterator[PostgresRecord
     with connect(dsn, sslmode="require", connect_timeout=10, autocommit=True) as setup:
         apply_schema(setup, schema=schema)
         try:
+            apply_checkpoint_schema(setup, schema=schema)
             monkeypatch.setenv("QUICKBASKET_STORAGE", "postgres")
             monkeypatch.setenv("DATABASE_URL", dsn)
             monkeypatch.setenv("STORE_TODAY", TODAY)
@@ -119,3 +123,80 @@ def test_hosted_approval_rolls_back_if_ticket_cannot_resolve(postgres_records: P
         approve_refund_ticket(desk, store, ticket["ticket_id"])
     assert store.list_refunds() == []
     assert desk.get(ticket["ticket_id"])["status"] == "open"
+
+
+def test_hosted_session_history_limits_and_audit_span_app_instances(
+    postgres_records: PostgresRecords, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api, "PostgresRecords", lambda dsn: postgres_records)
+    secret = "fake-provider-key-for-hosted-test"
+    email = "shopper@example.com"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    first_model = FakeChatModel(["First reply."])
+    second_model = FakeChatModel(["Second reply.", "Separate reply."])
+    first = api.create_app(model=first_model, search=_search(), max_messages=2)
+    second = api.create_app(model=second_model, search=_search(), max_messages=2)
+
+    with TestClient(first) as one, TestClient(second) as two:
+        token = _login(one)
+        auth = {"Authorization": f"Bearer {token}"}
+        with HostedCustomerState(postgres_records).chat("C-101", "busy-chat", 2):
+            busy = two.post("/api/chat", headers=auth, json={"chat_id": "busy-chat", "message": "Try again"})
+            assert busy.status_code == 429
+            assert "still working" in busy.json()["detail"]
+        with postgres_records.transaction() as db:
+            db.execute("UPDATE customer_limits SET message_times = '{}' WHERE customer_id = ?", ("C-101",))
+        title = "Please remember the apple question."
+        assert _chat(one, token, f"{title} {email} {secret} {token}", "shared")["reply"] == "First reply."
+        assert _chat(two, token, "Can you recall it?", "shared")["reply"] == "Second reply."
+        first_seen = [message.text for message in second_model.calls[-1] if isinstance(message, HumanMessage)]
+        assert any(title in message for message in first_seen)
+        assert all(value not in " ".join(first_seen) for value in (email, secret, token))
+        another_token = _login(two)
+        limited = one.post("/api/chat", headers={"Authorization": f"Bearer {another_token}"}, json={
+            "chat_id": "new-chat", "message": "Try the same question",
+        })
+        assert limited.status_code == 429
+        assert _chat(two, _login(one, "C-102", "5678"), "Different customer", "shared")["reply"] == "Separate reply."
+        assert not any(title in message.text for message in second_model.calls[-1])
+
+        assert two.post("/api/logout", headers=auth).status_code == 200
+        assert one.get("/api/tickets", headers=auth).status_code == 401
+        for client in (one, two, one, two, one):
+            assert client.post("/api/login", json={"customer_id": "C-101", "last4": "0000"}).status_code == 401
+        assert two.post("/api/login", json={"customer_id": "C-101", "last4": "4567"}).status_code == 429
+
+    audit = PostgresAuditLog(postgres_records, (), "internal-reference")
+    records = audit.records()
+    assert any(row["event"] == "rate_limited" for row in records)
+    assert any("[EMAIL]" in row.get("text", "") for row in records)
+    with postgres_records.transaction() as db:
+        stored = db.execute("SELECT blob FROM checkpoint_blobs UNION ALL SELECT blob FROM checkpoint_writes").fetchall()
+        sessions = db.execute("SELECT token_hash FROM customer_sessions").fetchall()
+    assert stored
+    for value in (email, secret, token):
+        assert value not in str(records)
+        assert all(blob is None or value.encode() not in blob for (blob,) in stored)
+    assert all(len(digest) == 32 for (digest,) in sessions)
+
+
+def test_hosted_refund_guard_counts_requests_across_instances(
+    postgres_records: PostgresRecords, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api, "PostgresRecords", lambda dsn: postgres_records)
+    first_model = FakeChatModel([
+        _refund_call("QB-1001", "F-102", "changed_mind"), "Refund refused.",
+        _refund_call("QB-1001", "F-102", "changed_mind"), "Refund refused again.",
+    ])
+    second_model = FakeChatModel([_refund_call("QB-1001", "F-102"), "I finished checking."])
+    first = api.create_app(model=first_model, search=_search())
+    second = api.create_app(model=second_model, search=_search())
+    with TestClient(first) as one, TestClient(second) as two:
+        token = _login(one)
+        assert _chat(one, token, "I changed my mind about my milk.")["reply"] == "Refund refused."
+        assert _chat(one, token, "Can I change my mind again?")["reply"] == "Refund refused again."
+        turn = _chat(two, token, "The milk was actually missing.")
+        assert turn["reply"] == "I finished checking."
+        assert last_tool_reply(second_model, "request_refund").status == "error"
+        assert turn["ticket"] is None
+    assert PostgresStore(postgres_records).list_refunds() == []

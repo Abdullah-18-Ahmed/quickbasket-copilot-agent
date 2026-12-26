@@ -42,6 +42,15 @@ def hosted_database_url() -> str | None:
     return url
 
 
+def sensitive_settings() -> tuple[str, ...]:
+    names = (
+        "OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "QDRANT_API_KEY",
+        "DATABASE_URL", "DIRECT_DATABASE_URL",
+    )
+    values = {value for name in names if (value := os.getenv(name, "").strip())}
+    return tuple(sorted(values, key=len, reverse=True))
+
+
 def store_today() -> str:
     """Return the store's current date as text, like "2026-12-21"."""
     today = os.getenv("STORE_TODAY")
